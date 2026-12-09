@@ -1,0 +1,15 @@
+[Unit]
+Description=WEPO OA Server (Node.js)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/wepo-oa
+ExecStart=/usr/bin/node server/index.js
+Restart=always
+RestartSec=3
+Environment=NODE_ENV=production
+User=root
+
+[Install]
+WantedBy=multi-user.target

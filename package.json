@@ -1,0 +1,22 @@
+{
+  "name": "wepo",
+  "private": true,
+  "version": "1.0.0",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev:server": "node server/index.js",
+    "dev:web": "npm run dev -w web",
+    "build": "npm run build -w web",
+    "start": "node server/index.js",
+    "test": "node tests/api.test.mjs",
+    "test:ui": "node tests/ui.test.mjs",
+    "test:realtime": "node tests/realtime.test.mjs",
+    "typecheck": "npx tsc --noEmit -p web/tsconfig.json"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^26.0.0"
+  }
+}

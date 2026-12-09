@@ -1,0 +1,1079 @@
+{
+  "generatedAt": "2026-12-09T15:01:43.742Z",
+  "routeSource": "live-server-android",
+  "serverRouteCount": 131,
+  "androidApiMethodCount": 115,
+  "webRouteCount": 29,
+  "iosSwiftFileCount": 45,
+  "statusCounts": {
+    "native-or-shared-api": 125,
+    "excluded-or-platform-specific": 6
+  },
+  "webRoutes": [
+    "/login",
+    "/download",
+    "/register/:token",
+    "/call/:callId",
+    "/chat",
+    "/chat/:id",
+    "/contacts",
+    "/workbench",
+    "/moments",
+    "/videos",
+    "/attendance",
+    "/approvals",
+    "/approvals/:id",
+    "/documents",
+    "/documents/:id",
+    "/announcements",
+    "/announcements/:id",
+    "/drive",
+    "/calendar",
+    "/meetings",
+    "/meetings/:id",
+    "/hr",
+    "/tools",
+    "/tools/favorites",
+    "/tools/transfer",
+    "/settings",
+    "/admin",
+    "/search",
+    "*"
+  ],
+  "androidMethods": [
+    "raw",
+    "rawAt",
+    "rawWithBody",
+    "login",
+    "sendLoginSms",
+    "loginSms",
+    "sendPhoneChangeSms",
+    "bootstrap",
+    "friends",
+    "friendRequests",
+    "searchFriends",
+    "sendFriendRequest",
+    "acceptFriendRequest",
+    "rejectFriendRequest",
+    "withdrawFriendRequest",
+    "deleteFriend",
+    "version",
+    "health",
+    "createConversation",
+    "conversationMessages",
+    "sendMessage",
+    "registerPublicKey",
+    "conversationE2E",
+    "createConversationE2E",
+    "dingSpeech",
+    "readConversation",
+    "clearConversationHistory",
+    "pinConversation",
+    "muteConversation",
+    "dingConversation",
+    "leaveConversation",
+    "addMembers",
+    "updateConversation",
+    "removeConversationMember",
+    "dissolveConversation",
+    "translateMessage",
+    "recallMessage",
+    "myFavorites",
+    "setMessageFavorite",
+    "createMoment",
+    "deleteMoment",
+    "deleteMomentComment",
+    "likeMoment",
+    "commentMoment",
+    "attendance",
+    "clock",
+    "createApproval",
+    "approvalAction",
+    "transferApproval",
+    "addSigner",
+    "createDocument",
+    "documentAction",
+    "createAnnouncement",
+    "readAnnouncement",
+    "markAnnouncementShown",
+    "deleteAnnouncement",
+    "dingAnnouncement",
+    "videoFeed",
+    "likeVideo",
+    "favoriteVideo",
+    "videoComments",
+    "videoById",
+    "myVideos",
+    "commentVideo",
+    "deleteVideoComment",
+    "adminApprovePending",
+    "createFolder",
+    "upload",
+    "initUpload",
+    "uploadChunk",
+    "uploadStatus",
+    "driveItem",
+    "completeUpload",
+    "cancelUpload",
+    "saveDriveToCloud",
+    "renameDriveItem",
+    "deleteDriveItem",
+    "downloadFile",
+    "createEvent",
+    "updateEvent",
+    "deleteEvent",
+    "createTodo",
+    "updateTodo",
+    "deleteTodo",
+    "createMeeting",
+    "createCall",
+    "meetingByCode",
+    "joinMeeting",
+    "inviteMeeting",
+    "meetingChat",
+    "meetingNotes",
+    "endMeeting",
+    "search",
+    "recentNotifications",
+    "readNotification",
+    "readAllNotifications",
+    "sessions",
+    "revokeSession",
+    "changePassword",
+    "updateMe",
+    "downloadRaw",
+    "adminStats",
+    "adminAudit",
+    "adminAuditCsv",
+    "accelSession",
+    "adminCreateDepartment",
+    "adminUpdateDepartment",
+    "adminDeleteDepartment",
+    "adminRegisterLinks",
+    "adminCreateRegisterLink",
+    "adminRevokeRegisterLink",
+    "adminCreateUser",
+    "adminUpdateUser",
+    "adminSendDingAudio",
+    "publishRelease"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/users/:id/avatar",
+      "normalized": "/api/users/:id/avatar",
+      "status": "native-or-shared-api",
+      "iosEvidence": "AsyncImage/WEPOAvatarView through fileURL(user.avatarUrl)"
+    },
+    {
+      "method": "GET",
+      "path": "/api/users/:id/cover",
+      "normalized": "/api/users/:id/cover",
+      "status": "native-or-shared-api",
+      "iosEvidence": "ProfileCoverView/MomentsView through fileURL(user.coverUrl)"
+    },
+    {
+      "method": "POST",
+      "path": "/api/login",
+      "normalized": "/api/login",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/login/sms/send",
+      "normalized": "/api/login/sms/send",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/login/sms",
+      "normalized": "/api/login/sms",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/register/:token/sms",
+      "normalized": "/api/register/:id/sms",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/me/phone/sms",
+      "normalized": "/api/me/phone/sms",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/logout",
+      "normalized": "/api/logout",
+      "status": "native-or-shared-api",
+      "iosEvidence": "AppState.logout invalidates the current server session before clearing Keychain"
+    },
+    {
+      "method": "POST",
+      "path": "/api/accel/session",
+      "normalized": "/api/accel/session",
+      "status": "excluded-or-platform-specific",
+      "iosEvidence": "iOS VPN excluded by product decision"
+    },
+    {
+      "method": "GET",
+      "path": "/api/register/:token",
+      "normalized": "/api/register/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/register/:token",
+      "normalized": "/api/register/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/register-links",
+      "normalized": "/api/admin/register-links",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/register-links",
+      "normalized": "/api/admin/register-links",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/register-links/:id/revoke",
+      "normalized": "/api/admin/register-links/:id/revoke",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rtc/ice",
+      "normalized": "/api/rtc/ice",
+      "status": "native-or-shared-api",
+      "iosEvidence": "MeetingRoomView WKWebView WebRTC container obtains ICE through the existing room page"
+    },
+    {
+      "method": "GET",
+      "path": "/api/bootstrap",
+      "normalized": "/api/bootstrap",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/me",
+      "normalized": "/api/me",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/me/sessions",
+      "normalized": "/api/me/sessions",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/me/sessions/:id",
+      "normalized": "/api/me/sessions/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/me/password",
+      "normalized": "/api/me/password",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/keys",
+      "normalized": "/api/keys",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/keys/:userId",
+      "normalized": "/api/keys/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/conversations/:id/e2e",
+      "normalized": "/api/conversations/:id/e2e",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conversations/:id/e2e",
+      "normalized": "/api/conversations/:id/e2e",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/friends",
+      "normalized": "/api/friends",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/friends/requests",
+      "normalized": "/api/friends/requests",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/friends/search",
+      "normalized": "/api/friends/search",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/friends/requests",
+      "normalized": "/api/friends/requests",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/friends/requests/:id/accept",
+      "normalized": "/api/friends/requests/:id/accept",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/friends/requests/:id/reject",
+      "normalized": "/api/friends/requests/:id/reject",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/friends/requests/:id/withdraw",
+      "normalized": "/api/friends/requests/:id/withdraw",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/friends/:userId",
+      "normalized": "/api/friends/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conversations",
+      "normalized": "/api/conversations",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/conversations/:id/messages",
+      "normalized": "/api/conversations/:id/messages",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conversations/:id/messages",
+      "normalized": "/api/conversations/:id/messages",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/translate",
+      "normalized": "/api/translate",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/assistant",
+      "normalized": "/api/assistant",
+      "status": "native-or-shared-api",
+      "iosEvidence": "AssistantView native OA business chat"
+    },
+    {
+      "method": "POST",
+      "path": "/api/messages/:id/recall",
+      "normalized": "/api/messages/:id/recall",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/messages/:id/favorite",
+      "normalized": "/api/messages/:id/favorite",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/me/favorites",
+      "normalized": "/api/me/favorites",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/conversations/:id/messages",
+      "normalized": "/api/conversations/:id/messages",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conversations/:id/read",
+      "normalized": "/api/conversations/:id/read",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conversations/:id/pin",
+      "normalized": "/api/conversations/:id/pin",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conversations/:id/mute",
+      "normalized": "/api/conversations/:id/mute",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conversations/:id/ding",
+      "normalized": "/api/conversations/:id/ding",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/ding/audio",
+      "normalized": "/api/admin/ding/audio",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conversations/:id/leave",
+      "normalized": "/api/conversations/:id/leave",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conversations/:id/members",
+      "normalized": "/api/conversations/:id/members",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/conversations/:id",
+      "normalized": "/api/conversations/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/conversations/:id/avatar",
+      "normalized": "/api/conversations/:id/avatar",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/conversations/:id/members/:userId",
+      "normalized": "/api/conversations/:id/members/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/conversations/:id",
+      "normalized": "/api/conversations/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/moments",
+      "normalized": "/api/moments",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/moments/:id/like",
+      "normalized": "/api/moments/:id/like",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/moments/:id/comments",
+      "normalized": "/api/moments/:id/comments",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/moments/:id",
+      "normalized": "/api/moments/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/moments/:id/comments/:commentId",
+      "normalized": "/api/moments/:id/comments/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/attendance",
+      "normalized": "/api/attendance",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/attendance/clock",
+      "normalized": "/api/attendance/clock",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/approvals/template",
+      "normalized": "/api/approvals/template",
+      "status": "native-or-shared-api",
+      "iosEvidence": "Approval creation submits type/amount/approverIds and server builds steps; preview is not a separate iOS screen"
+    },
+    {
+      "method": "POST",
+      "path": "/api/approvals",
+      "normalized": "/api/approvals",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/approvals/:id/action",
+      "normalized": "/api/approvals/:id/action",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/approvals/:id/transfer",
+      "normalized": "/api/approvals/:id/transfer",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/approvals/:id/add-signer",
+      "normalized": "/api/approvals/:id/add-signer",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/approvals/:id/withdraw",
+      "normalized": "/api/approvals/:id/withdraw",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/approvals/:id/resubmit",
+      "normalized": "/api/approvals/:id/resubmit",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/documents",
+      "normalized": "/api/documents",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/documents/:id/action",
+      "normalized": "/api/documents/:id/action",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/documents/:id/resubmit",
+      "normalized": "/api/documents/:id/resubmit",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/announcements",
+      "normalized": "/api/announcements",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/announcements/:id/read",
+      "normalized": "/api/announcements/:id/read",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/announcements/:id/shown",
+      "normalized": "/api/announcements/:id/shown",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/announcements/:id",
+      "normalized": "/api/announcements/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/announcements/:id/ding",
+      "normalized": "/api/announcements/:id/ding",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/drive/folder",
+      "normalized": "/api/drive/folder",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/drive/upload",
+      "normalized": "/api/drive/upload",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/drive/uploads/init",
+      "normalized": "/api/drive/uploads/init",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/drive",
+      "normalized": "/api/drive",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/drive/uploads/:id",
+      "normalized": "/api/drive/uploads/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/drive/uploads/:id",
+      "normalized": "/api/drive/uploads/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/drive/uploads/:id/complete",
+      "normalized": "/api/drive/uploads/:id/complete",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/drive/uploads/:id",
+      "normalized": "/api/drive/uploads/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/files/:id",
+      "normalized": "/api/files/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/drive/:id/download",
+      "normalized": "/api/drive/:id/download",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/drive/:id/save",
+      "normalized": "/api/drive/:id/save",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/drive/:id",
+      "normalized": "/api/drive/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/drive/:id",
+      "normalized": "/api/drive/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/events",
+      "normalized": "/api/events",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/events/:id",
+      "normalized": "/api/events/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/events/:id",
+      "normalized": "/api/events/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/todos",
+      "normalized": "/api/todos",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/todos/:id",
+      "normalized": "/api/todos/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/todos/:id",
+      "normalized": "/api/todos/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/meetings",
+      "normalized": "/api/meetings",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/calls",
+      "normalized": "/api/calls",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/meetings/by-code/:code",
+      "normalized": "/api/meetings/by-code/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/meetings/:id/join",
+      "normalized": "/api/meetings/:id/join",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/meetings/:id/invite",
+      "normalized": "/api/meetings/:id/invite",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/meetings/:id/chat",
+      "normalized": "/api/meetings/:id/chat",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/meetings/:id/notes",
+      "normalized": "/api/meetings/:id/notes",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/meetings/:id/end",
+      "normalized": "/api/meetings/:id/end",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/search",
+      "normalized": "/api/search",
+      "status": "native-or-shared-api",
+      "iosEvidence": "GlobalSearchView searches visible bootstrap data locally with searchableByViewer"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/stats",
+      "normalized": "/api/admin/stats",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/simulation/status",
+      "normalized": "/api/admin/simulation/status",
+      "status": "excluded-or-platform-specific",
+      "iosEvidence": "Admin simulation diagnostics intentionally limited to Web admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/simulation/trigger",
+      "normalized": "/api/admin/simulation/trigger",
+      "status": "excluded-or-platform-specific",
+      "iosEvidence": "Admin simulation diagnostics intentionally limited to Web admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/approve-pending",
+      "normalized": "/api/admin/approve-pending",
+      "status": "native-or-shared-api",
+      "iosEvidence": "AdminConsoleView confirmed super-approve action"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/audit/export",
+      "normalized": "/api/admin/audit/export",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/audit",
+      "normalized": "/api/admin/audit",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/users",
+      "normalized": "/api/admin/users",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/admin/users/:id",
+      "normalized": "/api/admin/users/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/departments",
+      "normalized": "/api/admin/departments",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/admin/departments/:id",
+      "normalized": "/api/admin/departments/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/admin/departments/:id",
+      "normalized": "/api/admin/departments/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/notifications",
+      "normalized": "/api/notifications",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/notifications/:id/read",
+      "normalized": "/api/notifications/:id/read",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/notifications/:id",
+      "normalized": "/api/notifications/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/notifications/read-all",
+      "normalized": "/api/notifications/read-all",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/tts/ding",
+      "normalized": "/api/tts/ding",
+      "status": "native-or-shared-api",
+      "iosEvidence": "DING audio playback supports notification audioUrl; server TTS is optional and not required for text DING"
+    },
+    {
+      "method": "GET",
+      "path": "/api/videos/feed",
+      "normalized": "/api/videos/feed",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/videos/mine",
+      "normalized": "/api/videos/mine",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/videos/:id/stream",
+      "normalized": "/api/videos/:id/stream",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/videos/:id",
+      "normalized": "/api/videos/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/videos/:id/like",
+      "normalized": "/api/videos/:id/like",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/videos/:id/favorite",
+      "normalized": "/api/videos/:id/favorite",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/videos/:id/comments",
+      "normalized": "/api/videos/:id/comments",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/videos/:id/comments",
+      "normalized": "/api/videos/:id/comments",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/videos/:id/comments/:commentId",
+      "normalized": "/api/videos/:id/comments/:id",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "GET",
+      "path": "/api/app/version",
+      "normalized": "/api/app/version",
+      "status": "native-or-shared-api",
+      "iosEvidence": "API.swift/AppState/native feature"
+    },
+    {
+      "method": "POST",
+      "path": "/api/app/release",
+      "normalized": "/api/app/release",
+      "status": "excluded-or-platform-specific",
+      "iosEvidence": "Android-only release publication; iOS requires separate App Store/TestFlight flow"
+    },
+    {
+      "method": "GET",
+      "path": "/api/app/apk",
+      "normalized": "/api/app/apk",
+      "status": "excluded-or-platform-specific",
+      "iosEvidence": "Android-only APK redirect"
+    },
+    {
+      "method": "GET",
+      "path": "/api/health",
+      "normalized": "/api/health",
+      "status": "excluded-or-platform-specific",
+      "iosEvidence": "Server operations health check; no end-user UI required"
+    }
+  ]
+}

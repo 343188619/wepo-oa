@@ -1,0 +1,4 @@
+map $http_upgrade $wepo_oa_connection {
+    default upgrade;
+    ''      close;
+}

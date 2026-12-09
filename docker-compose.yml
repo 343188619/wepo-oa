@@ -1,0 +1,28 @@
+services:
+  wepo:
+    build: .
+    container_name: wepo
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+      - "8788:8788"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      TZ: Asia/Shanghai
+      HTTPS_PORT: 8788
+      WEPO_DATA_DIR: /data
+      WEPO_UPLOAD_DIR: /data/uploads
+    volumes:
+      - wepo-data:/data
+      - ./releases:/app/releases
+      - ./certs:/app/certs:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  wepo-data:

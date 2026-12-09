@@ -1,0 +1,48 @@
+# 依赖与构建产物
+node_modules/
+web/dist/
+dist/
+build/
+app/build/
+.gradle/
+.kotlin/
+*.log
+
+# 测试产物（UI 测试会生成页面截图）
+tests/screenshots/
+
+# 运行时数据（绝不提交真实数据）
+data/
+uploads/
+backups/
+certs/
+releases/
+.test-data/
+
+# 环境与密钥
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.jks
+*.keystore
+keystore.properties
+local.properties
+
+# 移动端
+mobile/ios/WEPO.xcodeproj/
+mobile/ios/DerivedData/
+mobile/ios/**/xcuserdata/
+mobile/android/app/src/main/jniLibs/
+mobile/android/app/src/main/assets/accel/
+*.apk
+*.aab
+*.ipa
+
+# 编辑器与系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+_tmp/

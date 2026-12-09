@@ -1,0 +1,33 @@
+name: iOS Build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/ios/**'
+  pull_request:
+    paths:
+      - 'mobile/ios/**'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        working-directory: mobile/ios
+        run: xcodegen generate
+
+      - name: Build and test
+        working-directory: mobile/ios
+        run: |
+          xcodebuild test \
+            -project WEPO.xcodeproj \
+            -scheme WEPO \
+            -destination 'platform=iOS Simulator,name=iPhone 16 Pro Max' \
+            CODE_SIGNING_ALLOWED=NO
