@@ -14,6 +14,7 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](mobile/android)
 [![SwiftUI](https://img.shields.io/badge/SwiftUI-iOS%2017%2B-F05138?style=flat-square&logo=swift&logoColor=white)](mobile/ios)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-7DF7A3?style=flat-square)](CONTRIBUTING.md)
+[![CI](https://github.com/343188619/wepo-oa/actions/workflows/ci.yml/badge.svg)](https://github.com/343188619/wepo-oa/actions/workflows/ci.yml)
 
 [功能总览](#功能总览) · [架构](#系统架构) · [快速开始](#快速开始) · [移动端](#移动端构建) · [截图](#界面预览) · [安全](#安全设计)
 
@@ -133,7 +134,7 @@ wepo-oa/
 ### 方式一：Docker（推荐）
 
 ```bash
-git clone https://github.com/<your-account>/wepo-oa.git
+git clone https://github.com/343188619/wepo-oa.git
 cd wepo-oa
 cp .env.example .env
 # 编辑 .env，至少修改管理员账号、LLM 配置与 TLS 口令（如启用 HTTPS）
