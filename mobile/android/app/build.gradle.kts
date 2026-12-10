@@ -20,8 +20,8 @@ android {
         applicationId = "org.wepo2021.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2026120705
-        versionName = "1.4.48"
+        versionCode = 2026121001
+        versionName = "1.4.49"
 
         // 正式包只允许官方地址；调试地址仅由 debug 构建类型的构建参数覆盖。
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://oa.wepo2021.org\"")
