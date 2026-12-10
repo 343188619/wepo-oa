@@ -58,7 +58,10 @@ fun AccelScreen(state: AppState) {
     var showOaAuthorization by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        if (state.session.accelToken.isNotBlank()) state.refreshAccel()
+        if (state.session.accelToken.isNotBlank()) {
+            state.refreshAccel()
+            AccelVpn.loadNodes(state.accelApi, state.session.accelToken)
+        }
     }
 
     fun connectVpn() {
@@ -186,6 +189,67 @@ fun AccelScreen(state: AppState) {
                             lineHeight = 14.sp
                         )
                         Spacer(Modifier.height(12.dp))
+                        Text("接入节点", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Muted)
+                        Spacer(Modifier.height(6.dp))
+                        val nodeOptions = AccelVpn.availableNodes
+                        if (nodeOptions.isEmpty()) {
+                            Text(
+                                "连接后自动识别可用节点",
+                                fontSize = 9.sp,
+                                color = Faint,
+                                lineHeight = 14.sp
+                            )
+                        } else {
+                            Column {
+                                nodeOptions.forEach { node ->
+                                    val selected = node == AccelVpn.currentNode
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 3.dp)
+                                            .background(if (selected) Acid else Paper2)
+                                            .pressClickable(pressScale = 0.98f) {
+                                                scope.launch {
+                                                    AccelVpn.setNode(node)
+                                                        .onSuccess {
+                                                            state.toast(
+                                                                if (AccelVpn.isRunning) "已切换节点"
+                                                                else "已选择节点，连接后生效"
+                                                            )
+                                                        }
+                                                        .onFailure { state.toast(it.message ?: "节点切换失败") }
+                                                }
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .background(if (selected) Ink else Faint)
+                                        )
+                                        Text(
+                                            node,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Ink,
+                                            modifier = Modifier.padding(start = 9.dp).weight(1f)
+                                        )
+                                        if (selected) {
+                                            Text("当前", fontSize = 9.sp, color = Ink)
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "手动选择日本或香港节点，切换立即生效，不叠加带宽。",
+                                fontSize = 9.sp,
+                                color = Faint,
+                                lineHeight = 14.sp
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
                         Text("流量", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Muted)
                         Spacer(Modifier.height(6.dp))
                         if (account.unlimitedTraffic) {
@@ -249,10 +313,21 @@ fun AccelScreen(state: AppState) {
                 }
                 Spacer(Modifier.height(14.dp))
                 SectionLabel("专线信息")
-                AccelInfoRow("线路组", "WEPO 智能专线 · 30 入口负载均衡")
-                AccelInfoRow("接入节点", "REALITY × 30 + HTTPS 备用入口")
-                AccelInfoRow("调度策略", "轮询分流 · 120 秒自动测速 · 故障转移")
-                AccelInfoRow("协议", "VLESS + Vision / WebSocket · system 栈")
+                val nodeNames = AccelVpn.availableNodes
+                AccelInfoRow(
+                    "线路组",
+                    when {
+                        nodeNames.size > 1 -> "WEPO 智能专线 · 双节点"
+                        nodeNames.size == 1 -> "WEPO 智能专线 · 单节点"
+                        else -> "WEPO 智能专线 · 手动选择"
+                    }
+                )
+                AccelInfoRow(
+                    "接入节点",
+                    if (nodeNames.isEmpty()) "连接后自动识别" else nodeNames.joinToString(" / ")
+                )
+                AccelInfoRow("调度策略", "手动选择 · 独立线路 · 不叠加带宽")
+                AccelInfoRow("协议", "VLESS + Vision · REALITY · system 栈")
                 AccelInfoRow(
                     "分流",
                     if (state.accelMode == "global") "全局模式 · 全部流量走专线" else "规则模式 · 国内直连 · 海外代理"

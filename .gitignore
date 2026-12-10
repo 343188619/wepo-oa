@@ -11,13 +11,13 @@ app/build/
 # 测试产物（UI 测试会生成页面截图）
 tests/screenshots/
 
-# 运行时数据（绝不提交真实数据）
-data/
-uploads/
-backups/
-certs/
-releases/
-.test-data/
+# 运行时数据（绝不提交真实数据；仅忽略仓库根目录）
+/data/
+/uploads/
+/backups/
+/certs/
+/releases/
+/.test-data/
 
 # 环境与密钥
 .env
