@@ -70,6 +70,7 @@ fun MeetingsScreen(state: AppState) {
     val scope = rememberCoroutineScope()
     val me = boot.me
     var filter by remember { mutableStateOf(0) }
+    var meetingQuery by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     var inviteTarget by remember { mutableStateOf<Meeting?>(null) }
     var title by remember { mutableStateOf("") }
@@ -92,6 +93,10 @@ fun MeetingsScreen(state: AppState) {
             1 -> it.status == "ended"
             else -> true
         }
+    }.filter {
+        meetingQuery.isBlank() || it.title.contains(meetingQuery.trim(), true) ||
+            it.roomCode.contains(meetingQuery.trim(), true) ||
+            (state.userById(it.hostId)?.name ?: "").contains(meetingQuery.trim(), true)
     }.sortedByDescending { it.start }
 
     Column(modifier = Modifier.fillMaxSize().background(Paper)) {
@@ -111,6 +116,9 @@ fun MeetingsScreen(state: AppState) {
             listOf("进行中", "已结束", "全部").forEachIndexed { index, label ->
                 Chip(label, selected = filter == index) { filter = index }
             }
+        }
+        Box(modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)) {
+            WField("搜索会议", meetingQuery, { meetingQuery = it }, "会议主题 / 房间号 / 主持人")
         }
         val meetingColumns = if (rememberWindowClass() == WindowClass.Expanded) 2 else 1
         LazyVerticalGrid(

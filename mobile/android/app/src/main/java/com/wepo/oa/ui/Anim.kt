@@ -147,8 +147,9 @@ fun WepoSpinner(
     color: Color = Ink,
     strokeWidth: Dp = 2.dp
 ) {
+    val reduceMotion = LocalWepoReduceMotion.current
     val transition = rememberInfiniteTransition(label = "spinner")
-    val angle by transition.animateFloat(
+    val animatedAngle by transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
@@ -157,6 +158,7 @@ fun WepoSpinner(
         ),
         label = "angle"
     )
+    val angle = if (reduceMotion) 0f else animatedAngle
     Canvas(modifier = Modifier.size(size).rotate(angle)) {
         drawArc(
             color = color,
@@ -179,8 +181,9 @@ fun PulsingDot(
     size: Dp = 8.dp,
     modifier: Modifier = Modifier
 ) {
+    val reduceMotion = LocalWepoReduceMotion.current
     val transition = rememberInfiniteTransition(label = "pulse")
-    val scale by transition.animateFloat(
+    val animatedScale by transition.animateFloat(
         initialValue = 0.72f,
         targetValue = 1.16f,
         animationSpec = infiniteRepeatable(
@@ -189,7 +192,7 @@ fun PulsingDot(
         ),
         label = "dotScale"
     )
-    val alpha by transition.animateFloat(
+    val animatedAlpha by transition.animateFloat(
         initialValue = 0.45f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -198,6 +201,8 @@ fun PulsingDot(
         ),
         label = "dotAlpha"
     )
+    val scale = if (reduceMotion) 1f else animatedScale
+    val alpha = if (reduceMotion) 1f else animatedAlpha
     Box(
         modifier = modifier
             .size(size)

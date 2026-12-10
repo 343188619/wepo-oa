@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -124,6 +125,37 @@ fun ChatScreen(state: AppState, conversationId: String, embedded: Boolean = fals
     val clipboard = LocalClipboardManager.current
     val listState = rememberPersistentLazyListState("chat:$conversationId")
     var messages by remember { mutableStateOf(state.messagesFor(conversationId)) }
+    var hasMoreHistory by remember(conversationId) { mutableStateOf(false) }
+    var loadingEarlier by remember(conversationId) { mutableStateOf(false) }
+    var initialScrollDone by remember(conversationId) { mutableStateOf(false) }
+    val shouldLoadEarlier by remember(conversationId) {
+        derivedStateOf {
+            hasMoreHistory && !loadingEarlier &&
+                (listState.layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: 99) <= 2
+        }
+    }
+
+    suspend fun loadEarlierMessages() {
+        val oldest = messages.firstOrNull() ?: return
+        if (loadingEarlier || !hasMoreHistory) return
+        loadingEarlier = true
+        runCatching {
+            val response = state.api.conversationMessages(
+                conversationId,
+                limit = 60,
+                before = oldest.createdAt,
+                beforeId = oldest.id
+            )
+            val older = response.messages.filter { existing -> messages.none { it.id == existing.id } }
+            messages = older + messages
+            hasMoreHistory = response.hasMore
+            // 保持用户当前阅读位置：在列表头部插入后补偿条目高度。
+            val firstVisible = listState.firstVisibleItemIndex
+            val firstOffset = listState.firstVisibleItemScrollOffset
+            listState.scrollToItem(firstVisible + older.size, firstOffset)
+        }.onFailure { state.error(it.message ?: "加载更早消息失败") }
+        loadingEarlier = false
+    }
     var text by remember { mutableStateOf("") }
     var replyTo by remember { mutableStateOf<Message?>(null) }
     var showMore by remember { mutableStateOf(false) }
@@ -286,6 +318,7 @@ fun ChatScreen(state: AppState, conversationId: String, embedded: Boolean = fals
         runCatching {
             val response = state.api.conversationMessages(conversationId, 100)
             messages = response.messages
+            hasMoreHistory = response.hasMore
             if (state.isForeground) state.markRead(conversationId, embedded)
         }
     }
@@ -304,13 +337,25 @@ fun ChatScreen(state: AppState, conversationId: String, embedded: Boolean = fals
             if (clearedConversationId == conversationId) {
                 messages = emptyList()
                 replyTo = null
+                hasMoreHistory = false
             }
         }
     }
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    LaunchedEffect(messages.lastOrNull()?.id) {
+        if (messages.isEmpty()) return@LaunchedEffect
+        if (!initialScrollDone) {
+            initialScrollDone = true
+            listState.scrollToItem(messages.lastIndex)
+        } else {
+            // 仅在用户接近底部时跟随新消息；向上翻阅历史时不被强制拉回。
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            if (lastVisible >= messages.lastIndex - 3) {
+                listState.animateScrollToItem(messages.lastIndex)
+            }
         }
+    }
+    LaunchedEffect(shouldLoadEarlier) {
+        if (shouldLoadEarlier) loadEarlierMessages()
     }
     LaunchedEffect(messages.map { it.id to it.encrypted }) {
         messages.filter { it.encrypted }.forEach { state.ensureDecrypted(it) }
@@ -1444,13 +1489,13 @@ private fun OnlineStatusBanner(online: Boolean, typing: Boolean) {
         Box(
             modifier = Modifier
                 .size(8.dp)
-                .background(if (online || typing) Color(0xFF087F5B) else Faint)
+                .background(if (online || typing) Acid else Faint)
         )
         Text(
             if (typing) "对方正在输入…" else if (online) "在线 · 消息可实时送达" else "当前离线 · 消息将在上线后同步",
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
-            color = if (online || typing) Color(0xFF075E46) else Muted,
+            color = if (online || typing) Ink else Muted,
             modifier = Modifier.padding(start = 7.dp)
         )
     }

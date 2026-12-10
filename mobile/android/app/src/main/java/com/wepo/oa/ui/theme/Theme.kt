@@ -51,6 +51,7 @@ var Danger by mutableStateOf(LightDanger)
 var OnAccent by mutableStateOf(Color(0xFF101418))
 var TransferSurface by mutableStateOf(Color(0xFF0D0D0D))
 var TransferOnSurface by mutableStateOf(Color(0xFFF4F2ED))
+var isDarkTheme by mutableStateOf(false)
 var DarkPaper = DarkPaperColor
 
 private val LightColors = lightColorScheme(
@@ -114,6 +115,7 @@ fun WepoTheme(
     Faint = if (darkTheme) DarkFaintColor else LightFaint
     Line = if (darkTheme) DarkLineColor else LightLine
     Danger = if (darkTheme) DarkDangerColor else LightDanger
+    isDarkTheme = darkTheme
     Acid = if (darkTheme) Color(0xFF8CFFB2) else Color(0xFF7DF7A3)
     OnAccent = Color(0xFF101418)
     TransferSurface = if (darkTheme) Paper2 else Color(0xFF0D0D0D)

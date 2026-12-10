@@ -24,6 +24,10 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import androidx.compose.ui.platform.LocalContext
+import com.wepo.oa.ui.theme.Faint
+import com.wepo.oa.ui.theme.Ink
+import com.wepo.oa.ui.theme.Muted
+import com.wepo.oa.ui.theme.Paper2
 
 /** 图片加载期间显示进度，失败后允许重试，避免空白或黑屏干等。 */
 @Composable
@@ -37,7 +41,7 @@ fun MediaLoadingImage(
     var loading by remember(url, retry) { mutableStateOf(true) }
     var failed by remember(url, retry) { mutableStateOf(false) }
     val context = LocalContext.current
-    Box(modifier = modifier.background(Color(0xFFE7E5DF)), contentAlignment = Alignment.Center) {
+    Box(modifier = modifier.background(Paper2), contentAlignment = Alignment.Center) {
         if (!url.isNullOrBlank()) {
             AsyncImage(
                 model = ImageRequest.Builder(context)
@@ -66,12 +70,12 @@ fun MediaLoadingImage(
         if (loading && !failed) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator(
-                    color = Color(0xFF096870),
+                    color = Ink,
                     strokeWidth = 2.dp,
                     modifier = Modifier.size(26.dp)
                 )
                 Spacer(Modifier.height(5.dp))
-                Text("图片加载中", color = Color(0xFF68716D), fontSize = 9.sp)
+                Text("图片加载中", color = Muted, fontSize = 9.sp)
             }
         }
         if (failed) {
@@ -87,7 +91,7 @@ fun MediaLoadingImage(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
             ) {
-                Text("加载失败，点击重试", color = Color(0xFF4B5551), fontSize = 10.sp)
+                Text("加载失败，点击重试", color = Muted, fontSize = 10.sp)
             }
         }
     }

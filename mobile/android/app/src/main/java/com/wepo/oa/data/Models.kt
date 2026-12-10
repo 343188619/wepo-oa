@@ -24,6 +24,7 @@ data class User(
     val role: String = "employee",
     val employeeNo: String = "",
     val joinDate: String = "",
+    val contractEnd: String? = null,
     val email: String = "",
     val phone: String = "",
     val avatarTone: Int = 0,

@@ -239,12 +239,12 @@ private fun ConversationRow(state: AppState, conv: Conversation, onClick: () -> 
                 }
                 if (conv.type == "direct" && peer?.online == true) {
                     Spacer(Modifier.width(5.dp))
-                    Box(Modifier.size(6.dp).background(Color(0xFF087F5B)))
+                    Box(Modifier.size(6.dp).background(Acid))
                     Text(
                         "在线",
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF075E46),
+                        color = Ink,
                         modifier = Modifier.padding(start = 3.dp)
                     )
                 }

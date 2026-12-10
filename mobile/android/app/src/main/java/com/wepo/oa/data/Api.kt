@@ -222,8 +222,20 @@ class Api(val session: SessionStore, callTimeoutSeconds: Long = 0) {
         return post("/api/conversations", body)
     }
 
-    suspend fun conversationMessages(id: String, limit: Int = 100): MessagesResponse =
-        get("/api/conversations/$id/messages?limit=$limit")
+    suspend fun conversationMessages(
+        id: String,
+        limit: Int = 100,
+        before: String? = null,
+        beforeId: String? = null
+    ): MessagesResponse {
+        val query = buildList {
+            add("limit=$limit")
+            // 服务端游标按 createdAt + 同毫秒消息 ID 稳定翻页。
+            if (!before.isNullOrBlank()) add("before=" + URLEncoder.encode(before, "UTF-8"))
+            if (!beforeId.isNullOrBlank()) add("beforeId=" + URLEncoder.encode(beforeId, "UTF-8"))
+        }.joinToString("&")
+        return get("/api/conversations/$id/messages?$query")
+    }
 
     suspend fun sendMessage(
         conversationId: String,

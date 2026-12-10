@@ -18,6 +18,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Assignment
+import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wepo.oa.data.AppState
 import com.wepo.oa.ui.theme.Acid
+import com.wepo.oa.ui.theme.Danger
 import com.wepo.oa.ui.theme.Faint
 import com.wepo.oa.ui.theme.Ink
 import com.wepo.oa.ui.theme.Line
@@ -216,7 +224,18 @@ fun WorkbenchScreen(state: AppState) {
             }
         }
         item {
-            Box(modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QuickAction("考勤", Icons.Rounded.LocationOn, Modifier.weight(1f)) { state.push("attendance") }
+                QuickAction("审批", Icons.Rounded.Assignment, Modifier.weight(1f), pendingApprovals) { state.push("approvals") }
+                QuickAction("会议", Icons.Rounded.Videocam, Modifier.weight(1f)) { state.push("meetings") }
+                QuickAction("云盘", Icons.Rounded.CloudQueue, Modifier.weight(1f)) { state.routes.clear(); state.tab = 5 }
+            }
+        }
+        item {
+            Box(modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
                 WField("搜索应用", query, { query = it }, "考勤、审批、公文、会议…")
             }
         }
@@ -269,8 +288,7 @@ fun WorkbenchScreen(state: AppState) {
                 )
             }
         } else {
-            items(todayRecords.size) { index ->
-                val event = todayRecords[index]
+            items(todayRecords, key = { it.id }) { event ->
                 Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(6.dp).background(Acid))
@@ -293,8 +311,7 @@ fun WorkbenchScreen(state: AppState) {
             }
         }
         item { SectionLabel("待办任务", "${activeTodos.size} 项未完成") }
-        items(activeTodos.size) { index ->
-            val todo = activeTodos[index]
+        items(activeTodos, key = { it.id }) { todo ->
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -327,8 +344,7 @@ fun WorkbenchScreen(state: AppState) {
                 else "${boot.announcements.size} 条"
             )
         }
-        items(notices.size) { index ->
-            val notice = notices[index]
+        items(notices, key = { it.id }) { notice ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -381,6 +397,42 @@ private fun priorityLabel(priority: String): String = when (priority) {
     "high" -> "高优先级"
     "low" -> "低优先级"
     else -> "中优先级"
+}
+
+@Composable
+private fun QuickAction(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier = Modifier,
+    badge: Int = 0,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .wepoCard()
+            .pressClickable(pressScale = 0.96f, onClick = onClick)
+            .padding(vertical = 11.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box {
+            Icon(icon, contentDescription = label, tint = Ink, modifier = Modifier.size(21.dp))
+            if (badge > 0) {
+                Text(
+                    if (badge > 99) "99+" else badge.toString(),
+                    color = Color.White,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Black,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(start = 13.dp, bottom = 11.dp)
+                        .background(Danger)
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(label, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Ink)
+    }
 }
 
 @Composable

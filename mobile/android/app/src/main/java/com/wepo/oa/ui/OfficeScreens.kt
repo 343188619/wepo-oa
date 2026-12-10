@@ -19,6 +19,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -298,6 +300,48 @@ fun AttendanceScreen(state: AppState) {
     }
 }
 
+private data class ApprovalFormField(
+    val key: String,
+    val placeholder: String,
+    val required: Boolean = false,
+    val numeric: Boolean = false
+)
+
+/** 与 Web 审批模板对齐的常用字段；未列出的类型只保留金额与事由。 */
+private fun approvalFormFields(type: String): List<ApprovalFormField> = when (type) {
+    "请假" -> listOf(
+        ApprovalFormField("请假类型", "年假 / 事假 / 病假 / 调休", true),
+        ApprovalFormField("开始时间", "yyyy-MM-dd HH:mm", true),
+        ApprovalFormField("结束时间", "yyyy-MM-dd HH:mm", true),
+        ApprovalFormField("天数", "例如 1.5", numeric = true)
+    )
+    "出差" -> listOf(
+        ApprovalFormField("目的地", "城市 / 项目现场", true),
+        ApprovalFormField("开始日期", "yyyy-MM-dd", true),
+        ApprovalFormField("结束日期", "yyyy-MM-dd", true),
+        ApprovalFormField("同行人", "选填")
+    )
+    "用印" -> listOf(
+        ApprovalFormField("印章类型", "公章 / 合同章 / 财务章", true),
+        ApprovalFormField("文件名称", "需用印的文件全称", true),
+        ApprovalFormField("用印份数", "例如 2", required = true, numeric = true)
+    )
+    "付款" -> listOf(
+        ApprovalFormField("收款单位", "供应商或个人全称", true),
+        ApprovalFormField("付款用途", "货款 / 服务费 / 报销等", true),
+        ApprovalFormField("期望付款日", "yyyy-MM-dd")
+    )
+    "采购" -> listOf(
+        ApprovalFormField("采购明细", "名称、规格、数量", true),
+        ApprovalFormField("期望到货日", "yyyy-MM-dd")
+    )
+    "报销" -> listOf(
+        ApprovalFormField("费用类别", "差旅 / 餐饮 / 交通 / 办公", true),
+        ApprovalFormField("发生日期", "yyyy-MM-dd")
+    )
+    else -> emptyList()
+}
+
 @Composable
 fun ApprovalsScreen(state: AppState, initialFilter: String? = null) {
     val boot = state.boot ?: return
@@ -319,6 +363,7 @@ fun ApprovalsScreen(state: AppState, initialFilter: String? = null) {
     var type by remember { mutableStateOf("请假") }
     var amount by remember { mutableStateOf("") }
     var reason by remember { mutableStateOf("") }
+    var formValues by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var busy by remember { mutableStateOf(false) }
 
     val approvers = boot.users.filter { it.id != me.id && it.role in listOf("admin", "exec", "manager") }
@@ -405,6 +450,27 @@ fun ApprovalsScreen(state: AppState, initialFilter: String? = null) {
                             lineHeight = 18.sp,
                             modifier = Modifier.padding(top = 6.dp)
                         )
+                    }
+                    if (approval.form.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 7.dp)
+                                .background(Paper2)
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            approval.form.entries.filter { it.value.isNotBlank() }.forEach { entry ->
+                                Row(modifier = Modifier.padding(vertical = 2.dp)) {
+                                    Text(
+                                        entry.key,
+                                        fontSize = 10.sp,
+                                        color = Muted,
+                                        modifier = Modifier.width(72.dp)
+                                    )
+                                    Text(entry.value, fontSize = 11.sp, color = Ink, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     approval.steps.forEachIndexed { index, step ->
@@ -506,19 +572,38 @@ fun ApprovalsScreen(state: AppState, initialFilter: String? = null) {
 
     if (creating) {
         Dialog(onDismissRequest = { if (!busy) creating = false }) {
-            Column(modifier = Modifier.background(Panel).padding(18.dp)) {
+            Column(
+                modifier = Modifier
+                    .background(Panel)
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp)
+            ) {
                 Text("发起审批", fontSize = 19.sp, fontWeight = FontWeight.Black, color = Ink)
                 Spacer(Modifier.height(12.dp))
                 WField("审批标题", title, { title = it }, "例如：2026 年度体检请假")
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("请假", "报销", "采购", "通用").forEach { option ->
-                        Chip(option, selected = type == option) { type = option }
+                listOf("请假", "报销", "采购", "出差", "用印", "付款", "通用").chunked(4).forEach { rowTypes ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        rowTypes.forEach { option ->
+                            Chip(option, selected = type == option) { type = option }
+                        }
                     }
                 }
-                if (type == "报销" || type == "采购") {
-                    Spacer(Modifier.height(8.dp))
+                if (type == "报销" || type == "采购" || type == "付款") {
+                    Spacer(Modifier.height(4.dp))
                     WField("金额", amount, { amount = it.filter { ch -> ch.isDigit() || ch == '.' } }, "0.00")
+                }
+                approvalFormFields(type).forEach { field ->
+                    Spacer(Modifier.height(8.dp))
+                    WField(
+                        field.key,
+                        formValues[field.key].orEmpty(),
+                        { value -> formValues = formValues + (field.key to if (field.numeric) value.filter { ch -> ch.isDigit() || ch == '.' } else value) },
+                        field.placeholder
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
                 WField("事由说明", reason, { reason = it }, "说明申请原因与细节", singleLine = false, minLines = 3)
@@ -541,20 +626,33 @@ fun ApprovalsScreen(state: AppState, initialFilter: String? = null) {
                             state.toast("请填写审批标题")
                             return@PrimaryButton
                         }
+                        val missing = approvalFormFields(type).firstOrNull { it.required && formValues[it.key].isNullOrBlank() }
+                        if (missing != null) {
+                            state.toast("请填写${missing.key}")
+                            return@PrimaryButton
+                        }
                         busy = true
                         scope.launch {
                             try {
+                                val form = buildMap {
+                                    put("类型", type)
+                                    if (amount.isNotBlank()) put("金额", "¥$amount")
+                                    put("事由", reason.trim().ifBlank { "—" })
+                                    formValues.forEach { (key, value) -> if (value.isNotBlank()) put(key, value) }
+                                }
                                 state.api.createApproval(
                                     title.trim(), type,
                                     amount.toDoubleOrNull(),
                                     reason.trim(),
-                                    emptyList()
+                                    emptyList(),
+                                    form
                                 )
                                 state.refresh()
                                 creating = false
                                 title = ""
                                 reason = ""
                                 amount = ""
+                                formValues = emptyMap()
                                 state.toast("审批已提交")
                             } catch (e: Exception) {
                                 state.toast(e.message ?: "提交失败")

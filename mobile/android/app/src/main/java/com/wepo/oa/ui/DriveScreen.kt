@@ -65,6 +65,7 @@ fun DriveScreen(state: AppState) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var path by remember { mutableStateOf<List<DriveItem>>(emptyList()) }
     var category by remember { mutableStateOf(0) }
+    var driveQuery by remember { mutableStateOf("") }
     var preview by remember { mutableStateOf<DriveItem?>(null) }
     var showNewFolder by remember { mutableStateOf(false) }
     var folderName by remember { mutableStateOf("") }
@@ -77,10 +78,17 @@ fun DriveScreen(state: AppState) {
     val parentId = path.lastOrNull()?.id
     val driveListState = rememberPersistentLazyListState("drive:${parentId ?: "root"}:$category")
     val me = boot.me
-    val items = remember(boot.drive, parentId, category) {
-        boot.drive.filter { it.parentId == parentId }
-            .filter { it.type == "folder" || driveCategoryOf(it) == category }
-            .sortedWith(compareByDescending<DriveItem> { it.type == "folder" }.thenByDescending { it.createdAt })
+    val items = remember(boot.drive, parentId, category, driveQuery) {
+        val query = driveQuery.trim()
+        boot.drive.filter {
+            if (query.isNotBlank()) {
+                // 全局搜索只返回文件，避免跨目录结果点击文件夹后路径栈错乱。
+                it.type == "file" && it.name.contains(query, true)
+            } else {
+                it.parentId == parentId &&
+                    (it.type == "folder" || driveCategoryOf(it) == category)
+            }
+        }.sortedWith(compareByDescending<DriveItem> { it.type == "folder" }.thenByDescending { it.createdAt })
     }
 
     val uploader = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -184,6 +192,9 @@ fun DriveScreen(state: AppState) {
             }
         }
         Spacer(Modifier.height(6.dp))
+        Box(modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
+            WField("搜索云盘", driveQuery, { driveQuery = it }, "搜索全部文件名称")
+        }
         Hairline()
         LazyColumn(
             state = driveListState,

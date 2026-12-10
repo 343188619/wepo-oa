@@ -489,14 +489,24 @@ fun HrScreen(state: AppState) {
             HrMetric("冻结", "$frozen", Modifier.weight(1f))
         }
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf("员工档案", "部门概览", "人事流程").forEachIndexed { index, label ->
+            listOf("员工档案", "部门概览", "人事流程", "合同", "薪酬", "绩效", "招聘", "培训").forEachIndexed { index, label ->
                 Chip(label, selected = tabIndex == index) { tabIndex = index }
             }
         }
         Spacer(Modifier.height(8.dp))
+        if (tabIndex >= 5) {
+            Text(
+                "演示数据 · 与 Web 端一致，仅用于功能预览",
+                fontSize = 9.sp, color = Faint,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
+            )
+        }
         when (tabIndex) {
             0 -> {
                 Box(modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
@@ -559,7 +569,7 @@ fun HrScreen(state: AppState) {
                 }
                 item { Spacer(Modifier.height(24.dp)) }
             }
-            else -> LazyColumn(state = hrListState, modifier = Modifier.fillMaxSize()) {
+            2 -> LazyColumn(state = hrListState, modifier = Modifier.fillMaxSize()) {
                 item { SectionLabel("人事相关审批", "${boot.approvals.size}") }
                 items(boot.approvals.filter { it.type.contains("请假") || it.type.contains("人事") || it.type.contains("报销") }, key = { it.id }) { approval ->
                     Row(
@@ -597,6 +607,11 @@ fun HrScreen(state: AppState) {
                 }
                 item { Spacer(Modifier.height(24.dp)) }
             }
+            3 -> HrContractList(filtered)
+            4 -> HrPayrollList(filtered, canManageHr)
+            5 -> HrPerformancePanel()
+            6 -> HrRecruitPanel()
+            7 -> HrTrainingPanel()
         }
     }
 
@@ -741,6 +756,183 @@ fun HrScreen(state: AppState) {
         }
     }
 }
+
+@Composable
+private fun HrContractList(users: List<com.wepo.oa.data.User>) {
+    val now = System.currentTimeMillis()
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        item {
+            Text(
+                "合同到期前 90 天标记为“即将到期”；未录入合同截止日时按入职日期 +3 年估算。",
+                fontSize = 10.sp, color = Muted, lineHeight = 16.sp,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
+            )
+        }
+        items(users.filter { it.joinDate.isNotBlank() }, key = { "contract-" + it.id }) { user ->
+            val endDate = remember(user.id, user.contractEnd, user.joinDate) {
+                hrContractEnd(user)
+            }
+            val days = ((endDate - now) / 86_400_000L).toInt()
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Avatar(user = user, size = 36.dp)
+                Column(modifier = Modifier.padding(start = 10.dp).weight(1f)) {
+                    Text(user.name, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Ink)
+                    Text(
+                        "固定期限 · 3 年 · 入职 ${user.joinDate.take(10)}",
+                        fontSize = 9.sp, color = Muted
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(hrDate(endDate), fontSize = 10.sp, color = Ink, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (days < 0) "已到期" else if (days < 90) "即将到期 · $days 天" else "有效 · $days 天",
+                        fontSize = 9.sp, color = if (days < 90) Danger else Muted
+                    )
+                }
+            }
+            Hairline(Line)
+        }
+    }
+}
+
+@Composable
+private fun HrPayrollList(users: List<com.wepo.oa.data.User>, canView: Boolean) {
+    if (!canView) {
+        EmptyState("仅管理员可查看薪酬", "薪酬数据已脱敏，仅管理员与授权人事可见")
+        return
+    }
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        item {
+            Text(
+                "以下为 Web 端同口径的脱敏估算值，不代表实际发放金额。",
+                fontSize = 10.sp, color = Muted, lineHeight = 16.sp,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
+            )
+        }
+        items(users.take(40), key = { "pay-" + it.id }) { user ->
+            val base = when (user.role) {
+                "admin" -> 32000; "exec" -> 28000; "manager" -> 24000 else -> 18000
+            }
+            val allowance = 1200 + (user.id.hashCode().let { if (it < 0) -it else it } % 5) * 300
+            val factor = 0.90f + (user.id.hashCode().let { if (it < 0) -it else it } % 4) * 0.05f
+            val total = Math.round((base + allowance) * factor)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(user.name, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Ink)
+                    Text(
+                        "基本 ¥$base · 津贴 ¥$allowance · 系数 ${"%.2f".format(factor)}",
+                        fontSize = 9.sp, color = Muted
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("¥$total", fontSize = 13.sp, fontWeight = FontWeight.Black, color = Ink)
+                    Badge("已发放", tone = Paper2)
+                }
+            }
+            Hairline(Line)
+        }
+    }
+}
+
+@Composable
+private fun HrPerformancePanel() {
+    val departments = listOf("管理层" to 92, "研发中心" to 86, "运营中心" to 78, "职能支持" to 81)
+    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
+        SectionLabel("Q4 绩效进度", "进行中")
+        departments.forEach { (name, progress) ->
+            Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                Row {
+                    Text(name, fontSize = 11.sp, color = Ink, modifier = Modifier.weight(1f))
+                    Text("$progress%", fontSize = 10.sp, color = Muted)
+                }
+                Spacer(Modifier.height(5.dp))
+                Box(Modifier.fillMaxWidth().height(6.dp).background(Paper2)) {
+                    Box(Modifier.fillMaxWidth(progress / 100f).height(6.dp).background(Ink))
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        SectionLabel("评级分布")
+        listOf("S / 卓越" to 12, "A / 优秀" to 58, "B / 良好" to 96, "C / 待改进" to 14).forEach { (label, count) ->
+            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
+                Text(label, fontSize = 11.sp, color = Muted, modifier = Modifier.weight(1f))
+                Text("$count", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Ink)
+            }
+            Hairline(Line)
+        }
+    }
+}
+
+@Composable
+private fun HrRecruitPanel() {
+    val jobs = listOf(
+        Triple("高级 Android 工程师", "研发中心", "招聘 2 人 · 候选人 18"),
+        Triple("前端开发工程师", "研发中心", "招聘 3 人 · 候选人 26"),
+        Triple("客户成功经理", "运营中心", "招聘 1 人 · 候选人 9"),
+        Triple("财务主管", "职能中心", "招聘 1 人 · 候选人 6")
+    )
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        items(jobs, key = { it.first }) { job ->
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp)) {
+                Row {
+                    Badge(job.second)
+                    Spacer(Modifier.width(6.dp))
+                    Badge("招聘中", tone = Acid)
+                }
+                Text(job.first, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Ink, modifier = Modifier.padding(top = 7.dp))
+                Text(job.third, fontSize = 10.sp, color = Muted, modifier = Modifier.padding(top = 3.dp))
+            }
+            Hairline(Line)
+        }
+    }
+}
+
+@Composable
+private fun HrTrainingPanel() {
+    val courses = listOf(
+        Triple("新员工入职训练营", 86, "12 期 · 326 人参与"),
+        Triple("信息安全与合规", 92, "全员必修 · 184 人已完成"),
+        Triple("管理者领导力", 64, "第三期 · 28 人参与"),
+        Triple("业务系统操作指南", 73, "持续更新 · 212 人参与")
+    )
+    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        SectionLabel("学习项目", "4 门")
+        courses.forEach { (name, progress, meta) ->
+            Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                Row {
+                    Text(name, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Ink, modifier = Modifier.weight(1f))
+                    Text("$progress%", fontSize = 10.sp, color = Muted)
+                }
+                Text(meta, fontSize = 9.sp, color = Faint, modifier = Modifier.padding(top = 2.dp))
+                Spacer(Modifier.height(6.dp))
+                Box(Modifier.fillMaxWidth().height(5.dp).background(Paper2)) {
+                    Box(Modifier.fillMaxWidth(progress / 100f).height(5.dp).background(Acid))
+                }
+            }
+            Hairline(Line)
+        }
+    }
+}
+
+private fun hrContractEnd(user: com.wepo.oa.data.User): Long {
+    val stored = user.contractEnd?.takeIf { it.length >= 10 }
+    val date = stored ?: run {
+        val start = user.joinDate.take(10)
+        if (start.length >= 10) "${start.substring(0, 4).toIntOrNull()?.plus(3) ?: 2029}-${start.substring(5, 10)}" else ""
+    }
+    return runCatching {
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.CHINA).parse(date.take(10))?.time ?: 0L
+    }.getOrDefault(0L)
+}
+
+private fun hrDate(timestamp: Long): String =
+    if (timestamp <= 0L) "—" else java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.CHINA).format(java.util.Date(timestamp))
 
 @Composable
 private fun HrMetric(label: String, value: String, modifier: Modifier) {

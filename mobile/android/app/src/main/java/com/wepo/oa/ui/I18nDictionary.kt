@@ -1586,6 +1586,20 @@ object I18nDictionary {
         "赞 {{0}}" to "Like {{0}}",
         "{{0}} 条" to "{{0}} records",
         "无{{0}}" to "No {{0}}",
+        "搜索云盘" to "Search Drive",
+        "搜索全部文件名称" to "Search all file names",
+        "搜索会议" to "Search meetings",
+        "会议主题 / 房间号 / 主持人" to "Topic / room code / host",
+        "连接后自动识别" to "Detected after connecting",
+        "合同" to "Contracts",
+        "薪酬" to "Payroll",
+        "绩效" to "Performance",
+        "招聘" to "Recruiting",
+        "培训" to "Training",
+        "仅管理员可查看薪酬" to "Payroll is visible to administrators only",
+        "薪酬数据已脱敏，仅管理员与授权人事可见" to "Payroll data is masked and visible only to administrators and authorized HR",
+        "演示数据 · 与 Web 端一致，仅用于功能预览" to "Demo data · consistent with Web, for feature preview only",
+        "手动选择日本或香港节点，切换立即生效，不叠加带宽。" to "Choose Japan or Hong Kong manually; changes take effect immediately without combining bandwidth.",
     )
 
     fun translateValue(source: String): String {
