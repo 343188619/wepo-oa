@@ -1234,6 +1234,38 @@ fun AnnouncementsScreen(state: AppState) {
                             color = Muted
                         )
                     }
+                    val canSeeReaders = item.authorId == me.id || me.role in listOf("admin", "exec")
+                    if (canSeeReaders) {
+                        val unreadUsers = boot.users.filter {
+                            it.role != "bot" && !item.readBy.contains(it.id)
+                        }
+                        item { SectionLabel("未读成员", "${unreadUsers.size} 人") }
+                        if (unreadUsers.isEmpty()) {
+                            item {
+                                Text(
+                                    "全部成员均已读",
+                                    fontSize = 10.sp, color = Faint,
+                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                        items(unreadUsers, key = { "announcement-unread-" + it.id }) { user ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Avatar(user = user, size = 28.dp)
+                                Text(
+                                    user.name,
+                                    fontSize = 11.sp,
+                                    color = Ink,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(start = 8.dp).weight(1f)
+                                )
+                                Text(state.deptName(user.deptId), fontSize = 9.sp, color = Faint)
+                            }
+                        }
+                    }
                 }
                 if (item.authorId == me.id || me.role in listOf("admin", "exec")) {
                     Spacer(Modifier.height(8.dp))
