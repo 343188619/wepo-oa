@@ -970,6 +970,19 @@ try {
     assert(frozenBoot.data.me.status === 'frozen', 'bootstrap 未返回冻结状态');
     assert(frozenBoot.data.me.freezeReason === reason, 'bootstrap 未返回冻结原因');
 
+    // 解封时间到期后，下一次请求应自动恢复为正常账号。
+    const expiring = await req(`/api/admin/users/${user.id}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { status: 'frozen', freezeReason: '到期自动解封测试', freezeUntil: '2000-01-01' }
+    });
+    assert(expiring.status === 200, `设置解封时间 status=${expiring.status}`);
+    assert(Boolean(expiring.data.user.frozenUntil), '未保存解封时间');
+    const revived = await req('/api/bootstrap', { token: allowed.data.token });
+    assert(revived.data.me.status === 'active', '解封时间到期后未自动解封');
+    assert(!revived.data.me.freezeReason, '自动解封后仍返回冻结原因');
+    assert(!revived.data.me.frozenUntil, '自动解封后仍返回解封时间');
+
     // 管理员连续发送超过普通成员上限（10 次）的 DING，应全部成功。
     for (let i = 0; i < 12; i += 1) {
       const ding = await req(`/api/conversations/${c2Id}/ding`, {

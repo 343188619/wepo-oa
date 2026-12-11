@@ -482,7 +482,7 @@ function isVerifiedUser(user) {
 
 const publicUser = (user, viewer) => {
   if (!user) return null;
-  const { password, passwordHash, historyClearedAt, readCursors, freezeReason, frozenAt, ...rest } = user;
+  const { password, passwordHash, historyClearedAt, readCursors, freezeReason, frozenAt, frozenUntil, ...rest } = user;
   const isSelf = viewer?.id === user.id;
   const canSeePhone = isSelf || viewer?.role === 'admin' || user.settings?.phoneVisible;
   const canSeePresence = isSelf || user.settings?.onlineStatus !== false;
@@ -504,6 +504,7 @@ const publicUser = (user, viewer) => {
     // 冻结原因只对本人和管理员可见，避免向其他普通成员泄露管理处置信息。
     freezeReason: isSelf || viewer?.role === 'admin' ? freezeReason : undefined,
     frozenAt: isSelf || viewer?.role === 'admin' ? frozenAt : undefined,
+    frozenUntil: isSelf || viewer?.role === 'admin' ? frozenUntil : undefined,
     verified: isVerifiedUser(user),
     avatarVersion,
     coverVersion,
@@ -651,6 +652,19 @@ const createSession = (userId, req) => {
   return token;
 };
 
+/** 到期自动解封：只在读取账号时检查，避免额外定时器。 */
+function unfreezeIfExpired(user) {
+  if (!user || user.status !== 'frozen' || !user.frozenUntil) return false;
+  const until = Date.parse(user.frozenUntil);
+  if (!Number.isFinite(until) || until > Date.now()) return false;
+  user.status = 'active';
+  delete user.freezeReason;
+  delete user.frozenAt;
+  delete user.frozenUntil;
+  store.persist();
+  return true;
+}
+
 function auth(req, res, next) {
   const token = tokenOf(req);
   const session = token && data.sessions[token];
@@ -662,6 +676,15 @@ function auth(req, res, next) {
   }
   const user = userById(session.userId);
   if (!user) return res.status(401).json({ error: '账号不存在' });
+  if (unfreezeIfExpired(user)) {
+    sendToUsers([user.id], {
+      type: 'account:status',
+      status: 'active',
+      freezeReason: null,
+      frozenAt: null,
+      frozenUntil: null
+    });
+  }
   // 冻结账号仍可登录并查看封禁提示；具体功能权限由业务接口自行校验。
   req.user = user;
   req.token = token;
@@ -897,6 +920,7 @@ app.post('/api/login', (req, res) => {
   if (!user || !verifyPassword(user, password)) {
     return res.status(401).json({ error: '账号或密码不正确' });
   }
+  unfreezeIfExpired(user);
   // 冻结账号允许登录，登录后由客户端展示醒目的封禁状态和冻结原因。
   const token = createSession(user.id, req);
   user.lastLoginAt = new Date().toISOString();
@@ -931,6 +955,7 @@ app.post('/api/login/sms', (req, res) => {
   const user = data.users.find((item) => item.phone === phone && item.role !== 'bot');
   if (!user) return res.status(404).json({ error: '该手机号未注册' });
   if (!verifySmsCode(phone, code, 'login')) return res.status(400).json({ error: '验证码错误或已过期' });
+  unfreezeIfExpired(user);
   const token = createSession(user.id, req);
   user.lastLoginAt = new Date().toISOString();
   audit(user.id, '登录平台', '短信验证码', ip);
@@ -4821,6 +4846,16 @@ app.patch('/api/admin/users/:id', auth, (req, res) => {  if (req.user.role !== '
   }
   if (typeof req.body?.status === 'string') {
     if (!['active', 'frozen'].includes(req.body.status)) return res.status(400).json({ error: '状态不合法' });
+    // 先校验解封时间，避免修改内存后才返回 400。
+    let freezeUntilIso;
+    if (req.body.status === 'frozen' && typeof req.body?.freezeUntil === 'string' && req.body.freezeUntil.trim()) {
+      const raw = req.body.freezeUntil.trim();
+      const parsed = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+        ? Date.parse(`${raw}T00:00:00+08:00`)
+        : Date.parse(raw);
+      if (!Number.isFinite(parsed)) return res.status(400).json({ error: '解封时间格式不合法' });
+      freezeUntilIso = new Date(parsed).toISOString();
+    }
     target.status = req.body.status;
     if (target.status === 'frozen') {
       if (typeof req.body?.freezeReason === 'string') {
@@ -4828,16 +4863,20 @@ app.patch('/api/admin/users/:id', auth, (req, res) => {  if (req.user.role !== '
       }
       if (!target.freezeReason) target.freezeReason = '违反平台使用规范';
       target.frozenAt = new Date().toISOString();
+      if (freezeUntilIso) target.frozenUntil = freezeUntilIso;
+      else delete target.frozenUntil;
     } else {
       delete target.freezeReason;
       delete target.frozenAt;
+      delete target.frozenUntil;
     }
     // 保留登录会话，实时推送状态；客户端立即弹出封禁提示，而不是显示登录失效。
     sendToUsers([target.id], {
       type: 'account:status',
       status: target.status,
       freezeReason: target.freezeReason || null,
-      frozenAt: target.frozenAt || null
+      frozenAt: target.frozenAt || null,
+      frozenUntil: target.frozenUntil || null
     });
   }
   if (typeof req.body?.deptId === 'string') {
