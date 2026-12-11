@@ -25,6 +25,8 @@ struct User: Codable, Identifiable, Hashable {
     var status: String?
     var freezeReason: String?
     var frozenAt: String?
+    var frozenUntil: String?
+    var freezeDept: String?
     var settings: UserSettings?
     var storageQuota: Int64?
     var storageUsed: Int64?

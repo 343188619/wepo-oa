@@ -37,6 +37,7 @@ fun FrozenAccountOverlay(state: AppState) {
     val me = state.me ?: return
     if (me.status != "frozen") return
     val reason = me.freezeReason?.takeIf { it.isNotBlank() } ?: "未填写具体原因"
+    val dept = me.freezeDept?.takeIf { it.isNotBlank() }
     val shape = RoundedCornerShape(28.dp)
     Dialog(
         onDismissRequest = {},
@@ -54,7 +55,7 @@ fun FrozenAccountOverlay(state: AppState) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth(0.9f)
-                    .fillMaxHeight(0.66f)
+                    .fillMaxHeight(0.72f)
                     .clip(shape)
                     .background(
                         Brush.verticalGradient(
@@ -84,7 +85,21 @@ fun FrozenAccountOverlay(state: AppState) {
                     textAlign = TextAlign.Center,
                     letterSpacing = 2.sp
                 )
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(14.dp))
+                if (dept != null) {
+                    Text(
+                        "处理部门 · $dept",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .background(Color.White.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                    Spacer(Modifier.height(16.dp))
+                }
                 Text(
                     "冻结原因",
                     color = Color.White.copy(alpha = 0.72f),

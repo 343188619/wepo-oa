@@ -39,6 +39,8 @@ data class User(
     val status: String = "active",
     val freezeReason: String? = null,
     val frozenAt: String? = null,
+    val frozenUntil: String? = null,
+    val freezeDept: String? = null,
     val online: Boolean = false,
     val searchableByViewer: Boolean = true,
     val isFriend: Boolean = false,

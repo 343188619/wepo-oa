@@ -482,7 +482,7 @@ function isVerifiedUser(user) {
 
 const publicUser = (user, viewer) => {
   if (!user) return null;
-  const { password, passwordHash, historyClearedAt, readCursors, freezeReason, frozenAt, frozenUntil, ...rest } = user;
+  const { password, passwordHash, historyClearedAt, readCursors, freezeReason, frozenAt, frozenUntil, freezeDept, ...rest } = user;
   const isSelf = viewer?.id === user.id;
   const canSeePhone = isSelf || viewer?.role === 'admin' || user.settings?.phoneVisible;
   const canSeePresence = isSelf || user.settings?.onlineStatus !== false;
@@ -505,6 +505,7 @@ const publicUser = (user, viewer) => {
     freezeReason: isSelf || viewer?.role === 'admin' ? freezeReason : undefined,
     frozenAt: isSelf || viewer?.role === 'admin' ? frozenAt : undefined,
     frozenUntil: isSelf || viewer?.role === 'admin' ? frozenUntil : undefined,
+    freezeDept: isSelf || viewer?.role === 'admin' ? freezeDept : undefined,
     verified: isVerifiedUser(user),
     avatarVersion,
     coverVersion,
@@ -661,6 +662,7 @@ function unfreezeIfExpired(user) {
   delete user.freezeReason;
   delete user.frozenAt;
   delete user.frozenUntil;
+  delete user.freezeDept;
   store.persist();
   return true;
 }
@@ -4863,12 +4865,17 @@ app.patch('/api/admin/users/:id', auth, (req, res) => {  if (req.user.role !== '
       }
       if (!target.freezeReason) target.freezeReason = '违反平台使用规范';
       target.frozenAt = new Date().toISOString();
+      if (typeof req.body?.freezeDept === 'string') {
+        target.freezeDept = req.body.freezeDept.trim().slice(0, 80);
+      }
+      if (!target.freezeDept) target.freezeDept = '纪律检查部';
       if (freezeUntilIso) target.frozenUntil = freezeUntilIso;
       else delete target.frozenUntil;
     } else {
       delete target.freezeReason;
       delete target.frozenAt;
       delete target.frozenUntil;
+      delete target.freezeDept;
     }
     // 保留登录会话，实时推送状态；客户端立即弹出封禁提示，而不是显示登录失效。
     sendToUsers([target.id], {
@@ -4876,7 +4883,8 @@ app.patch('/api/admin/users/:id', auth, (req, res) => {  if (req.user.role !== '
       status: target.status,
       freezeReason: target.freezeReason || null,
       frozenAt: target.frozenAt || null,
-      frozenUntil: target.frozenUntil || null
+      frozenUntil: target.frozenUntil || null,
+      freezeDept: target.freezeDept || null
     });
   }
   if (typeof req.body?.deptId === 'string') {

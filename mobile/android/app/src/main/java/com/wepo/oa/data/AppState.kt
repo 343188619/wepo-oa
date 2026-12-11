@@ -1404,11 +1404,15 @@ class AppState(context: Context) {
                     val status = root["status"]?.jsonPrimitive?.content ?: return@launch
                     val reason = root["freezeReason"]?.jsonPrimitive?.contentOrNull
                     val frozenAt = root["frozenAt"]?.jsonPrimitive?.contentOrNull
+                    val frozenUntil = root["frozenUntil"]?.jsonPrimitive?.contentOrNull
+                    val freezeDept = root["freezeDept"]?.jsonPrimitive?.contentOrNull
                     val current = boot ?: return@launch
                     val updatedMe = current.me.copy(
                         status = status,
                         freezeReason = reason,
-                        frozenAt = frozenAt
+                        frozenAt = frozenAt,
+                        frozenUntil = frozenUntil,
+                        freezeDept = freezeDept
                     )
                     boot = current.copy(
                         me = updatedMe,

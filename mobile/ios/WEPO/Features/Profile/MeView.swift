@@ -86,7 +86,18 @@ struct FrozenAccountView: View {
         VStack(spacing: 18) {
             Image(systemName: "lock.octagon.fill").font(.system(size: 64)).foregroundStyle(WTheme.danger)
             Text("账号已被冻结").font(.largeTitle.bold())
+            if let dept = state.frozenUser?.freezeDept, !dept.isEmpty {
+                Text("处理部门 · \(dept)")
+                    .font(.subheadline.bold())
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(WTheme.danger.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
             Text(state.frozenUser?.freezeReason ?? "违反平台使用规范").multilineTextAlignment(.center)
+            if let until = state.frozenUser?.frozenUntil, !until.isEmpty {
+                Text("解封时间：\(String(until.prefix(10)))").font(.caption).foregroundStyle(WTheme.muted)
+            }
             if let at = state.frozenUser?.frozenAt { Text("冻结时间：\(at)").font(.caption).foregroundStyle(WTheme.muted) }
             WButton(title: "退出登录", kind: .danger) { state.logout() }
         }
