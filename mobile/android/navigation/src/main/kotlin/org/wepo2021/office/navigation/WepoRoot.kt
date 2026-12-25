@@ -276,6 +276,13 @@ fun WepoRoot(container: AppContainer) {
     var hotSplash by remember { mutableStateOf<HotSplash?>(null) }
     // 冷启动品牌开屏（含寄语）：盖在整个应用之上完整播放一次，下面同时完成设置读取/登录恢复/工作区同步
     var bootSplashDone by rememberSaveable { mutableStateOf(false) }
+    val previewMode = org.wepo2021.office.core.BuildConfig.PREVIEW_MODE
+    // 界面预览模式：直接使用本地 Mock 服务演示账号自动登录，不接触任何真实组织数据。
+    LaunchedEffect(previewMode, authState) {
+        if (previewMode && authState is AuthState.SignedOut) {
+            container.auth.signInWithPassword("preview", "preview123")
+        }
+    }
 
     // 所有客户端必须登录后才获取更新：按账号态检查更新，未登录时不请求也不弹更新
     LaunchedEffect(authState) {
@@ -446,10 +453,10 @@ fun WepoRoot(container: AppContainer) {
         ) {
             // 强制权限门禁：每次进入 App / 回到前台先校验全部权限，缺失任意一项时只显示拦截页且不渲染任何应用内容；
             // 必须全部授权成功后才渲染并进入应用
-            WePermissionGate {
+            WePermissionGate(enabled = !previewMode) {
             val frozen = authState as? AuthState.Frozen
             when {
-                !settings.termsAccepted -> EntryFlow(
+                !previewMode && !settings.termsAccepted -> EntryFlow(
                     settings = settings,
                     onLanguage = { scope.launch { container.settings.setLanguage(it.code) } },
                     onAcceptTerms = { scope.launch { container.settings.setTermsAccepted(true) } },
@@ -505,7 +512,7 @@ fun WepoRoot(container: AppContainer) {
             // 首次进入使用向导：登录且工作区就绪后强制展示一次（不可跳过，读完最后一页写入 guideSeen）；
             // 绘制在权限门禁之下，权限未全部开启时仍由门禁优先拦截
             val guideUser = (authState as? AuthState.SignedIn)?.user
-            if (guideUser != null && !settings.guideSeen && frozen == null) {
+            if (!previewMode && guideUser != null && !settings.guideSeen && frozen == null) {
                 OnboardingGuide(
                     userName = guideUser.name,
                     onFinish = { scope.launch { container.settings.setGuideSeen(true) } },

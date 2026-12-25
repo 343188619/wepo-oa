@@ -12,10 +12,13 @@ android {
         minSdk = 26
         val oaBase = (project.findProperty("wepo.oaBase") as String?) ?: "https://oa.wepo2021.org"
         val gaBase = (project.findProperty("wepo.gaBase") as String?) ?: "https://ga.wepo2021.org"
+        // 界面预览模式：仅用于配合 preview-server 的本地 Mock 数据截图，正式包恒为 false。
+        val preview = (project.findProperty("wepo.preview") as String?) == "true"
         buildConfigField("String", "OA_BASE", "\"$oaBase\"")
         buildConfigField("String", "GA_BASE", "\"$gaBase\"")
-        buildConfigField("String", "APP_VERSION", "\"3.4.7\"")
-        buildConfigField("int", "APP_VERSION_CODE", "2026122407")
+        buildConfigField("boolean", "PREVIEW_MODE", preview.toString())
+        buildConfigField("String", "APP_VERSION", "\"3.4.8\"")
+        buildConfigField("int", "APP_VERSION_CODE", "2026122408")
     }
 
     buildFeatures {

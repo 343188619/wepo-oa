@@ -36,6 +36,8 @@
 </div>
 
 > 设计语言与 Web 端保持一致：纸白墨黑、细线分区、零圆角，明亮绿 `#7DF7A3` 作为唯一强调色。
+>
+> 以上预览图均由 [`preview-server`](preview-server/README.md) 本地 Mock 服务提供虚构演示数据后在本机模拟器截取，**不包含任何真实 WEPO 账号、消息或组织数据**。
 
 ---
 
@@ -222,6 +224,26 @@ mobile/android
 ├── settings.gradle.kts         # 模块注册
 └── gradle.properties           # 构建参数与服务地址
 ```
+
+---
+
+## 🧪 界面预览与截图
+
+预览图不依赖真实线上数据。仓库内置轻量 Mock 服务 [`preview-server/server.py`](preview-server/server.py)，仅返回脚本生成的虚构演示数据（演示账号、会话、审批、日程、会议、云盘与公告）。
+
+```bash
+# 1. 启动本地预览服务（默认 8791 端口）
+python3 mobile/android/preview-server/server.py
+
+# 2. 构建预览包（指向模拟器宿主机 10.0.2.2，并开启 PREVIEW_MODE）
+cd mobile/android
+./gradlew :app:assembleDebug \
+  -Pwepo.oaBase=http://10.0.2.2:8791 \
+  -Pwepo.gaBase=http://10.0.2.2:8791 \
+  -Pwepo.preview=true
+```
+
+`PREVIEW_MODE` 仅在构建参数显式开启时生效：预览包跳过首次权限门禁与使用向导、自动登录演示账号，便于稳定截取各页面；**正式包该值恒为 `false`**，强制权限门禁、使用条款与更新检查保持原样。详细说明见 [`preview-server/README.md`](preview-server/README.md)。
 
 ---
 

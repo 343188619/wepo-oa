@@ -103,7 +103,11 @@ private data class GateItem(
  * 说明清楚每项权限与 DING、消息实时送达、全球加速不断线、考勤与通话的关系。
  */
 @Composable
-fun WePermissionGate(content: @Composable () -> Unit = {}) {
+fun WePermissionGate(enabled: Boolean = true, content: @Composable () -> Unit = {}) {
+    if (!enabled) {
+        content()
+        return
+    }
     val context = LocalContext.current
     val zh = LocalStrings.current === ZhStrings
     val colors = WeTheme.colors
