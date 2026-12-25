@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- 仅 debug 构建：允许 adb 直接拉起 DING 全屏页做视觉与响铃验证；release 保持不导出。 -->
+    <!-- debug 额外允许明文 HTTP，仅用于连接模拟器宿主 10.0.2.2 上的本地热更新配置调试服务；release 仍强制 HTTPS。 -->
+    <application
+        android:usesCleartextTraffic="true"
+        tools:replace="android:usesCleartextTraffic">
+        <activity
+            android:name=".DingActivity"
+            android:exported="true"
+            tools:replace="android:exported" />
+        <activity
+            android:name=".accelwidget.WidgetPreviewActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+    </application>
+</manifest>

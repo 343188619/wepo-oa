@@ -1,75 +1,43 @@
-import java.util.Properties
-
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
-    id("org.jetbrains.kotlin.plugin.serialization")
-}
-
-val keystoreFile = rootProject.file("keystore.properties")
-val keystoreProps = Properties().apply {
-    if (keystoreFile.exists()) keystoreFile.inputStream().use { load(it) }
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
 }
 
 android {
-    namespace = "com.wepo.oa"
+    namespace = "org.wepo2021.office"
     compileSdk = 36
 
     defaultConfig {
+        // 与线上已发布的旧版保持同一 applicationId 与签名密钥，确保老用户可原地覆盖升级
         applicationId = "org.wepo2021.app"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 36
-        versionCode = 2026121101
-        versionName = "1.4.50"
+        // 延续线上一贯的日期流水号并高于最后发布版本 2026122005，老版本客户端才会识别到更新
+        versionCode = 2026122408
+        versionName = "3.4.8"
 
-        // 正式包只允许官方地址；调试地址仅由 debug 构建类型的构建参数覆盖。
-        buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://oa.wepo2021.org\"")
-        buildConfigField("String", "DEFAULT_ACCEL_URL", "\"https://ga.wepo2021.org\"")
+        vectorDrawables { useSupportLibrary = true }
     }
 
     buildFeatures {
-        buildConfig = true
         compose = true
+        buildConfig = true
     }
 
+    // 发布签名从环境变量读取，密钥文件与口令都不进仓库。
     signingConfigs {
-        if (keystoreFile.exists()) {
+        val storePath = System.getenv("WEPO_STORE_FILE")
+        if (!storePath.isNullOrBlank()) {
             create("release") {
-                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
-                storePassword = keystoreProps.getProperty("storePassword")
-                keyAlias = keystoreProps.getProperty("keyAlias")
-                keyPassword = keystoreProps.getProperty("keyPassword")
-            }
-        }
-    }
-
-    buildTypes {
-        debug {
-            applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
-            val debugUrl = (project.findProperty("wepoServerDebug") as String?)
-                ?: (project.findProperty("wepoServer") as String?)
-                ?: "http://10.0.2.2:8787"
-            buildConfigField("String", "DEFAULT_SERVER_URL", "\"$debugUrl\"")
-            buildConfigField(
-                "String",
-                "DEFAULT_ACCEL_URL",
-                "\"${(project.findProperty("wepoAccelDebug") as String?) ?: "https://ga.wepo2021.org"}\""
-            )
-            ndk {
-                abiFilters += listOf("x86_64")
-            }
-        }
-        release {
-            isMinifyEnabled = true
-            isShrinkResources = true
-            ndk {
-                abiFilters += listOf("arm64-v8a")
-            }
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (keystoreFile.exists()) {
-                signingConfig = signingConfigs.getByName("release")
+                storeFile = file(storePath)
+                storePassword = System.getenv("WEPO_STORE_PASSWORD")
+                keyAlias = System.getenv("WEPO_KEY_ALIAS") ?: "wepo"
+                keyPassword = System.getenv("WEPO_KEY_PASSWORD") ?: System.getenv("WEPO_STORE_PASSWORD")
+                // 同时启用 v1/v2/v3 签名方案：兼容部分厂商安装器只识别 JAR v1 签名的场景
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -79,42 +47,42 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
-    lint {
-        abortOnError = false
-        checkReleaseBuilds = false
+    buildTypes {
+        debug {
+            isMinifyEnabled = false
+            // 模拟器/调试包只带 x86_64 内核，控制 APK 体积；真机发布包使用 arm64-v8a
+            ndk { abiFilters += listOf("x86_64") }
+        }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            ndk { abiFilters += listOf("arm64-v8a") }
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("release")
+        }
     }
 
     packaging {
-        resources.excludes += setOf("META-INF/*.kotlin_module", "META-INF/DEPENDENCIES")
+        resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     }
+}
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }
 
 dependencies {
-    implementation(files("libs/clash-core.jar"))
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
-    implementation("androidx.navigation:navigation-compose:2.8.5")
-    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-core")
-    implementation("androidx.compose.material:material-icons-extended")
-    debugImplementation("androidx.compose.ui:ui-tooling")
-    implementation("io.coil-kt:coil-compose:2.7.0")
-    implementation("androidx.media3:media3-exoplayer:1.5.1")
-    implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-    testImplementation("junit:junit:4.13.2")
+    implementation(project(":navigation"))
+    implementation(project(":design-system"))
+    implementation(project(":core"))
+    implementation(project(":feature:accel"))
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.process)
+    implementation(libs.androidx.work.runtime)
+
+    debugImplementation(libs.compose.ui.tooling)
 }

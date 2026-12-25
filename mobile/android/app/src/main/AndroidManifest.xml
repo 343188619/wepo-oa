@@ -3,70 +3,163 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- 远程定位上报时读取当前连接的 WiFi 名称/BSSID/信号强度（仅管理员发起定位时读取一次） -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- 后台远程定位上报：Android 10+ 需单独授予「始终允许」后台定位 -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- WebView 内 WebRTC 通话与听筒/免提路由需要修改音频设置权限，缺失会导致采集/路由异常 -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 消息悬浮横幅（在其他应用/桌面之上展示），进入 App 时由强制授权页申请 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 后台定时守护：精确闹钟唤醒检查 WS / 加速连接，防止息屏后被系统冻结 -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- Android 13+ 精确闹钟常驻可用（内部 OA 保活守护用） -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <uses-feature android:name="android.hardware.microphone" android:required="false" />
-    <uses-feature android:name="android.hardware.location" android:required="false" />
+
+    <!-- 应用内更新：下载后直接拉起系统安装器安装；Android 8+ 需「安装未知应用」权限，由强制授权页引导开启 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <queries>
         <intent>
-            <action android:name="android.intent.action.TTS_SERVICE" />
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/vnd.android.package-archive" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.INSTALL_PACKAGE" />
+            <data android:scheme="content" />
+        </intent>
+        <!-- Android 11+ 包可见性：允许检测并跳转各厂商的自启动 / 后台弹出界面 / 电池管理设置页 -->
+        <package android:name="com.miui.securitycenter" />
+        <package android:name="com.coloros.safecenter" />
+        <package android:name="com.oplus.safecenter" />
+        <package android:name="com.oppo.safecenter" />
+        <package android:name="com.vivo.permissionmanager" />
+        <package android:name="com.iqoo.secure" />
+        <package android:name="com.huawei.systemmanager" />
+        <package android:name="com.hihonor.systemmanager" />
+        <package android:name="com.samsung.android.lool" />
+        <package android:name="com.meizu.safe" />
     </queries>
 
     <application
-        android:name="com.wepo.oa.WepoApplication"
+        android:name=".WepoApplication"
         android:allowBackup="false"
+        android:largeHeap="true"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
-        android:label="@string/app_name"
-        android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Wepo"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="false"
+        android:theme="@style/Theme.Wepo">
 
+        <!-- 横竖屏旋转 / 窗口尺寸变化时由 Compose 自适应重排，不重建 Activity：
+             避免通话中旋转导致 WebView/通话页被销毁重建，旋转切换零闪烁 -->
         <activity
-            android:name="com.wepo.oa.MainActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode"
+            android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:screenOrientation="unspecified"
-            android:resizeableActivity="true"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|density|fontScale|uiMode"
+            android:theme="@style/Theme.Wepo">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <intent-filter>
+            <!-- 写入系统分享面板：接收任意文件/图片/视频/文字，分享到维科办公的会话、好友与群聊 -->
+            <intent-filter android:label="@string/app_name">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
             </intent-filter>
-            <intent-filter>
+            <intent-filter android:label="@string/app_name">
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
 
+        <!-- 桌面小卡片一键加速的透明中转页：满足条件直接连接，否则跳转加速页完成宣导/条款/授权 -->
+        <activity
+            android:name=".accelwidget.QuickActionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- 应用安装会话结果回调：拉起系统安装确认界面、处理安装失败/取消 -->
+        <receiver
+            android:name="org.wepo2021.office.core.repo.UpdateInstallReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="org.wepo2021.office.action.UPDATE_INSTALL_STATUS" />
+            </intent-filter>
+        </receiver>
+
+        <!-- DING 全屏强提醒：锁屏可显示、自动点亮屏幕 -->
+        <activity
+            android:name=".DingActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/Theme.Wepo" />
+
+        <!-- 常驻保活服务：Android 14+ 使用 specialUse（不受 dataSync 6 小时时长限制），低版本回退 dataSync -->
+        <service
+            android:name=".service.WepoKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|specialUse|mediaPlayback"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="keepalive" />
+        </service>
+
+        <!-- JobScheduler 持久化兜底：被杀后由系统任务调度重新拉起保活 -->
+        <service
+            android:name=".service.KeepAliveJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- 后台定时守护：AlarmManager 每分钟唤醒检查连接，配合前台服务与 WorkManager 补偿 -->
+        <receiver
+            android:name=".service.KeepAliveAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="org.wepo2021.office.action.KEEPALIVE_TICK" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 全球加速 VPN 前台服务：内核 TUN + 用户授权后建立安全专线 -->
         <service
             android:name="com.follow.clash.service.WepoVpnService"
             android:exported="false"
@@ -80,19 +173,50 @@
                 android:value="vpn" />
         </service>
 
+        <!-- 视频会议共享屏幕：MediaProjection + 前台服务（Android 14+ 必须声明 mediaProjection 类型） -->
         <service
-            android:name="com.wepo.oa.data.MessageForegroundService"
+            android:name="org.wepo2021.office.navigation.ScreenShareService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="mediaProjection"
+            android:stopWithTask="true" />
 
         <receiver
-            android:name="com.wepo.oa.data.NotificationActionReceiver"
-            android:exported="false">
+            android:name=".service.WepoBootReceiver"
+            android:exported="true"
+            android:enabled="true">
             <intent-filter>
-                <action android:name="com.wepo.oa.notification.action.MARK_READ" />
-                <action android:name="com.wepo.oa.notification.action.DISMISS" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- 维科办公智能桌面卡片（唯一桌面卡片入口）：待办/审批/DING/未读 + 一键加速 + 动态流量图表，支持自由调整尺寸 -->
+        <receiver
+            android:name=".accelwidget.WepoCardWidgetProvider"
+            android:exported="true"
+            android:label="维科办公">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="org.wepo2021.office.action.ACCEL_STATE_CHANGED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_wepo_card_info" />
+        </receiver>
+
+        <service
+            android:name=".accelwidget.AccelTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_accel"
+            android:label="维科办公"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"

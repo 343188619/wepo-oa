@@ -1,10 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">维科办公</string>
-    <string name="server_title">服务器地址</string>
-    <string name="server_hint">https://oa.wepo2021.org</string>
-    <string name="server_message">请输入维科办公服务地址，需包含 http:// 或 https://。内网部署可直接填写局域网地址。</string>
-    <string name="retry">重新连接</string>
-    <string name="server_settings">服务器设置</string>
-    <string name="error_title">无法连接服务器</string>
-    <string name="error_desc">请检查网络、服务地址或稍后重试。</string>
 </resources>

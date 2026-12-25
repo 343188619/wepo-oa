@@ -36,6 +36,8 @@ mobile/ios/DerivedData/
 mobile/ios/**/xcuserdata/
 mobile/android/app/src/main/jniLibs/
 mobile/android/app/src/main/assets/accel/
+mobile/android/**/jniLibs/
+mobile/android/**/assets/accel/
 *.apk
 *.aab
 *.ipa
