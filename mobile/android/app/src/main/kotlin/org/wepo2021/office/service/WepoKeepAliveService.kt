@@ -33,7 +33,7 @@ import java.nio.ByteOrder
  * - 前台服务类型优先 mediaPlayback（配合静音音频循环，系统将其视为正在播放媒体的活跃应用，最不容易被清理），
  *   失败时依次降级 specialUse → dataSync，保证任何机型都能挂上前台通知；
  * - 通知渠道 wope.keepalive.v2（IMPORTANCE_LOW，静音但常驻可见），用户可在通知栏看到「维科办公正在后台运行」；
- * - 服务存活期间持有 PARTIAL_WAKE_LOCK，息屏后 CPU 不休眠，WS 心跳/消息与全球加速隧道持续在线；
+ * - 服务存活期间持有 PARTIAL_WAKE_LOCK，息屏后 CPU 不休眠，WS 心跳与消息持续在线；
  * - 定时守护：AlarmManager 精确闹钟（60 秒）、JobScheduler 持久任务（15 分钟）、WorkManager（15 分钟）、
  *   开机/更新广播、任务列表划掉后 1 秒重新预约，多层兜底互相补偿。
  */
@@ -192,7 +192,7 @@ class WepoKeepAliveService : Service() {
             val offline = c.workspace.connection.value == ConnectionState.Offline
             if (offline) {
                 c.realtime.poke()
-                // 离线时低频兜底刷新（3 分钟）：整份 bootstrap 体积大，过于频繁会在移动网络/加速隧道里拖垮连接
+                // 离线时低频兜底刷新（3 分钟）：整份 bootstrap 体积大，过于频繁会在移动网络里拖垮连接
                 if (now - lastRefreshAt > 180_000L) {
                     lastRefreshAt = now
                     runCatching { c.workspace.refresh() }

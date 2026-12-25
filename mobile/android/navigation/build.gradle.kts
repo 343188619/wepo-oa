@@ -33,7 +33,6 @@ dependencies {
     implementation(project(":feature:contacts"))
     implementation(project(":feature:workbench"))
     implementation(project(":feature:me"))
-    implementation(project(":feature:accel"))
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
 }

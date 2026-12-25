@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import {
   SIM_ALL_HANDS_ID,
   SEED_LINES,
@@ -10,13 +11,23 @@ import {
   isLlmConfigured,
   generateAmbientBatch,
   generatePersonaReply,
-  generateAtAllBatch
+  generateAtAllBatch,
+  decideShouldReply,
+  decideApproval,
+  consolidateMemory
 } from './llm.js';
+import { appendMemory, layeredMemory, readMemory, rewriteMemory } from './memory.js';
+import { describeImage, visionReady, visionProviders } from './vision.js';
+import { buildArtifact } from './artifacts.js';
 
 const ACTIVE_START_HOUR = 8;
 const ACTIVE_END_HOUR = 23;
-const MAX_AI_REPLIES_PER_HOUR = Number(process.env.SIMULATION_MAX_REPLIES_PER_HOUR || 80);
-const MAX_AMBIENT_CONVERSATIONS_PER_TICK = 2;
+// AI 水晶成员活跃度：默认开启主动发言（约 3 分钟一条），控制回复频次（@所有人 只由 1-2 人回应），
+// 保留并鼓励向真人同事添加好友（每日全局上限 12 条，优先其他真实成员而非仅管理员）。
+const AI_AMBIENT_ENABLED = process.env.SIMULATION_AMBIENT_ENABLED !== 'false';
+const MAX_AI_REPLIES_PER_HOUR = Number(process.env.SIMULATION_MAX_REPLIES_PER_HOUR || 40);
+const MAX_AMBIENT_CONVERSATIONS_PER_TICK = 1;
+const MAX_SIM_FRIEND_REQUESTS_PER_DAY = Number(process.env.SIMULATION_MAX_FRIENDS_PER_DAY || 12);
 
 let runtime = null;
 
@@ -80,6 +91,8 @@ export class SimulationRuntime {
     this.replyWindowCount = 0;
     this.lastReplyAt = new Map();
     this.fallbackCursor = new Map();
+    this.dataDir = ctx.store?.dataDir || ctx.dataDir || 'data';
+    this.agentV2 = process.env.SIM_AGENT_V2 !== 'false';
   }
 
   state() {
@@ -279,17 +292,18 @@ export class SimulationRuntime {
     return true;
   }
 
-  deliver({ userId, text, conversationId = SIM_ALL_HANDS_ID, meta = {}, replyTo = null }) {
+  deliver({ userId, text, type = 'text', conversationId = SIM_ALL_HANDS_ID, meta = {}, replyTo = null,
+    showTyping = true, broadcastDelayMs = 1200 }) {
     const conversation = this.data.conversations.find((conv) => conv.id === conversationId);
     const user = this.ctx.userById(userId);
-    if (!conversation || !user || !text) return null;
+    if (!conversation || !user || (!text && type === 'text')) return null;
     this.awaken(userId);
     const message = {
       id: 'm' + randomUUID().slice(0, 10),
       conversationId: conversation.id,
       senderId: userId,
-      type: 'text',
-      content: text,
+      type,
+      content: text || '',
       meta: { ...meta, simulated: true },
       simulated: true,
       createdAt: new Date().toISOString(),
@@ -303,29 +317,33 @@ export class SimulationRuntime {
     const persona = this.personas()[userId];
     if (persona) {
       persona.memory = persona.memory || { lines: [], topics: [], lastSpokeAt: null };
-      persona.memory.lines = [...(persona.memory.lines || []), {
-        at: message.createdAt,
-        conversationId: conversation.id,
-        text
-      }].slice(-40);
+      if (text) {
+        persona.memory.lines = [...(persona.memory.lines || []), {
+          at: message.createdAt,
+          conversationId: conversation.id,
+          text
+        }].slice(-40);
+      }
       persona.memory.lastSpokeAt = message.createdAt;
     }
     this.state().stats.ambient += 1;
     this.store.persist();
 
     // 先显示正在输入，再推送消息，让群聊更像真人。
-    this.ctx.broadcastConversation(
-      conversation,
-      {
-        type: 'typing',
-        userId,
-        conversationId: conversation.id,
-        name: user.name,
-        active: true,
-        at: Date.now()
-      },
-      userId
-    );
+    if (showTyping) {
+      this.ctx.broadcastConversation(
+        conversation,
+        {
+          type: 'typing',
+          userId,
+          conversationId: conversation.id,
+          name: user.name,
+          active: true,
+          at: Date.now()
+        },
+        userId
+      );
+    }
 
     const mentioned = this.mentionUsers(text);
     for (const target of mentioned) {
@@ -346,17 +364,467 @@ export class SimulationRuntime {
         userId
       );
       this.ctx.sendToUsers([userId], { type: 'message:new', message, conversationId: conversation.id });
+      this.ctx.broadcastConversation(
+        conversation,
+        { type: 'typing', userId, conversationId: conversation.id, name: user.name, active: false, at: Date.now() },
+        userId
+      );
       this.onMessage({ conversationId: conversation.id, message, senderId: userId, mentions: mentioned.map((user) => user.id) });
-    }, 1200).unref?.();
+    }, Math.max(0, broadcastDelayMs)).unref?.();
 
     return message;
   }
 
-  scheduleReply(personaOrUser, conversation, triggerMessage, { depth = 1, allowMention = true } = {}) {
+  readingTimeMs(text, { per = 42, min = 900, max = 6000 } = {}) {
+    const len = String(text || '').trim().length;
+    return Math.round(Math.max(min, Math.min(max, len * per)));
+  }
+
+  typingTimeMs(text, { per = 90, min = 1400, max = 7000 } = {}) {
+    const len = String(text || '').trim().length;
+    return Math.round(Math.max(min, Math.min(max, len * per)));
+  }
+
+  startTyping({ persona, conversation, estimatedMs = 3000 }) {
+    const user = this.ctx.userById(persona.id);
+    if (!user) return { stop: () => {} };
+    const started = Date.now();
+    let stopped = false;
+    const send = (active) => this.ctx.broadcastConversation(
+      conversation,
+      { type: 'typing', userId: persona.id, conversationId: conversation.id, name: user.name, active, at: Date.now() },
+      persona.id
+    );
+    send(true);
+    // 前端 3 秒后会自动收起“正在输入”，所以打字期间要持续心跳。
+    const timer = setInterval(() => {
+      if (stopped) return;
+      if (Date.now() - started >= estimatedMs) return;
+      send(true);
+    }, 1500);
+    timer.unref?.();
+    return {
+      elapsed: () => Date.now() - started,
+      stop: () => {
+        stopped = true;
+        clearInterval(timer);
+        send(false);
+      }
+    };
+  }
+
+  async holdTyping({ persona, conversation, ms }) {
+    const handle = this.startTyping({ persona, conversation, estimatedMs: ms });
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    handle.stop();
+  }
+
+  markConversationRead(personaId, conversation) {
+    if (!conversation) return;
+    const ids = [];
+    for (const message of this.data.messages) {
+      if (message.conversationId !== conversation.id || message.senderId === personaId) continue;
+      if (!Array.isArray(message.readBy)) message.readBy = [];
+      if (!message.readBy.includes(personaId)) message.readBy.push(personaId);
+      ids.push(message.id);
+    }
+    if (!ids.length) return;
+    this.store.persist();
+    const targets = (conversation.memberIds || [])
+      .filter((id) => id !== personaId && this.ctx.userById(id)?.settings?.readReceipt !== false);
+    this.ctx.sendToUsers?.(targets, {
+      type: 'conversation:read',
+      conversationId: conversation.id,
+      userId: personaId,
+      messageIds: ids
+    });
+  }
+
+  conversationDigest(conversationId) {
+    const list = this.data.messages.filter(
+      (message) => message.conversationId === conversationId && !message.recalled && String(message.content || '').trim()
+    );
+    if (list.length <= 26) return '';
+    const older = list.slice(-100, -26);
+    return older
+      .map((message) => `${this.senderName(message.senderId)}：${String(message.content).slice(0, 90)}`)
+      .join('\n')
+      .slice(-4200);
+  }
+
+  async attachmentsFor(message) {
+    const meta = message?.meta || {};
+    const match = /\/api\/files\/(f[a-f0-9-]+)/i.exec(String(meta.url || ''));
+    const fileId = String(meta.fileId || (match ? match[1] : ''));
+    if (!fileId) return [];
+    const kind = message.type === 'image' ? 'image' : 'file';
+    const item = {
+      kind,
+      fileId,
+      name: meta.name || (kind === 'image' ? '图片' : '文件'),
+      mime: meta.mime || (kind === 'image' ? 'image/jpeg' : 'application/octet-stream'),
+      size: Number(meta.size) || 0
+    };
+    if (kind === 'image' && typeof this.ctx.loadFileBuffer === 'function') {
+      try {
+        const buffer = await this.ctx.loadFileBuffer(fileId);
+        if (buffer?.length) {
+          const description = await describeImage({ fileId, buffer, mime: item.mime, name: item.name });
+          if (description) item.description = description;
+          else item.localOnly = true;
+        } else {
+          item.localOnly = true;
+        }
+      } catch {
+        item.localOnly = true;
+      }
+    }
+    return [item];
+  }
+
+  async describeImageMessage(conversation, messageId = '') {
+    if (typeof this.ctx.loadFileBuffer !== 'function') return '';
+    let target = messageId
+      ? this.data.messages.find((message) => message.id === messageId && message.conversationId === conversation?.id)
+      : null;
+    if (!target) {
+      for (let i = this.data.messages.length - 1; i >= 0; i -= 1) {
+        const message = this.data.messages[i];
+        if (message?.conversationId === conversation?.id && message.type === 'image') {
+          target = message;
+          break;
+        }
+      }
+    }
+    if (!target) return '';
+    const meta = target.meta || {};
+    const match = /\/api\/files\/(f[a-f0-9-]+)/i.exec(String(meta.url || ''));
+    const fileId = String(meta.fileId || (match ? match[1] : ''));
+    if (!fileId) return '';
+    try {
+      const buffer = await this.ctx.loadFileBuffer(fileId);
+      if (!buffer?.length) return '';
+      return await describeImage({ fileId, buffer, mime: meta.mime || 'image/png', name: meta.name || '图片' });
+    } catch {
+      return '';
+    }
+  }
+
+  async makeArtifactForChat(persona, conversation, spec, caption = '') {
+    if (typeof this.ctx.createFile !== 'function') return null;
+    let built;
+    try {
+      built = await buildArtifact(spec, { tmpDir: path.join(this.dataDir, 'tmp') });
+    } catch (error) {
+      console.error('[wepo] 生成附件失败', error.message);
+      return null;
+    }
+    if (!built?.buffer?.length || built.buffer.length > 20 * 1024 * 1024) return null;
+    try {
+      const created = await this.ctx.createFile({
+        ownerId: persona.id,
+        name: built.name,
+        buffer: built.buffer,
+        mime: built.mime,
+        ext: built.ext,
+        visibility: 'conversation',
+        source: 'message',
+        savedToDrive: false
+      });
+      if (!created) return null;
+      return {
+        fileId: created.id,
+        name: created.name || built.name,
+        size: built.buffer.length,
+        mime: built.mime,
+        url: `/api/files/${created.id}`,
+        messageType: built.messageType,
+        caption: String(caption || '').slice(0, 200)
+      };
+    } catch (error) {
+      console.error('[wepo] 保存附件失败', error.message);
+      return null;
+    }
+  }
+
+  searchHistory(persona, query, limit = 6) {
+    const keyword = String(query || '').trim().toLowerCase();
+    if (!keyword) return [];
+    const convIds = new Set(
+      this.data.conversations.filter((conv) => (conv.memberIds || []).includes(persona.id)).map((conv) => conv.id)
+    );
+    const found = [];
+    const floor = Math.max(0, this.data.messages.length - 30000);
+    for (let i = this.data.messages.length - 1; i >= floor && found.length < limit; i -= 1) {
+      const message = this.data.messages[i];
+      if (!message || message.recalled || !convIds.has(message.conversationId)) continue;
+      if (!String(message.content || '').toLowerCase().includes(keyword)) continue;
+      const conv = this.data.conversations.find((item) => item.id === message.conversationId);
+      found.push({
+        messageId: message.id,
+        at: message.createdAt,
+        sender: this.senderName(message.senderId),
+        conversation: conv?.name || '会话',
+        text: String(message.content).slice(0, 160)
+      });
+    }
+    return found;
+  }
+
+  friendKeyOf(a, b) {
+    return [String(a), String(b)].sort().join(':');
+  }
+
+  areFriends(a, b) {
+    const key = this.friendKeyOf(a, b);
+    return (this.data.friendships || []).some(
+      (item) => item.key === key || this.friendKeyOf(item.userA, item.userB) === key
+    );
+  }
+
+  addFriend(persona, name, note = '') {
+    const target = this.data.users.find(
+      (user) => user.name === String(name || '').trim() && user.id !== persona.id
+        && user.role !== 'bot' && user.status !== 'frozen'
+    );
+    if (!target) return { ok: false, error: '没有找到这位同事' };
+    if (this.areFriends(persona.id, target.id)) return { ok: true, already: true };
+    if (!Array.isArray(this.data.friendRequests)) this.data.friendRequests = [];
+    // AI 成员可向包括真人在内的其他成员添加好友；所有 AI 成员合计每日设有上限，避免打扰。
+    {
+      const state = this.state();
+      const today = new Date().toISOString().slice(0, 10);
+      if (!state.friendDaily || state.friendDaily.day !== today) state.friendDaily = { day: today, count: 0 };
+      if (state.friendDaily.count >= MAX_SIM_FRIEND_REQUESTS_PER_DAY) {
+        return { ok: false, error: '今日好友申请已达上限' };
+      }
+    }
+    const pending = this.data.friendRequests.find(
+      (item) => item.from === persona.id && item.to === target.id && item.status === 'pending'
+    );
+    if (pending) return { ok: true, pending: true };
+    const incoming = this.data.friendRequests.find(
+      (item) => item.from === target.id && item.to === persona.id && item.status === 'pending'
+    );
+    if (incoming && typeof this.ctx.acceptFriendRequest === 'function') {
+      this.ctx.acceptFriendRequest(incoming.id);
+      return { ok: true, accepted: true };
+    }
+    const request = {
+      id: 'fr' + randomUUID().slice(0, 10),
+      from: persona.id,
+      to: target.id,
+      message: String(note || '').slice(0, 120),
+      status: 'pending',
+      simulated: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    this.data.friendRequests.unshift(request);
+    const fsState = this.state();
+    fsState.friendDaily.count = (fsState.friendDaily?.count || 0) + 1;
+    this.ctx.notify?.(target.id, {
+      type: 'friend',
+      title: `新的好友申请：${persona.name}`,
+      body: request.message || '请求添加你为好友',
+      link: '/contacts?friends=requests',
+      simulated: true
+    });
+    this.store.persist();
+    return { ok: true, requested: true };
+  }
+
+  acceptFriend(persona, name) {
+    const target = this.data.users.find((user) => user.name === String(name || '').trim());
+    if (!target) return { ok: false, error: '没有找到这位同事' };
+    const request = (this.data.friendRequests || []).find(
+      (item) => item.from === target.id && item.to === persona.id && item.status === 'pending'
+    );
+    if (!request) return { ok: false, error: '没有待处理的好友申请' };
+    if (typeof this.ctx.acceptFriendRequest !== 'function') return { ok: false, error: '好友服务不可用' };
+    const result = this.ctx.acceptFriendRequest(request.id);
+    return result?.ok ? { ok: true, accepted: true } : (result || { ok: false, error: '通过好友申请失败' });
+  }
+
+  async sendDirectMessage(persona, name, text) {
+    const target = this.data.users.find(
+      (user) => user.name === String(name || '').trim() && user.id !== persona.id && user.role !== 'bot'
+    );
+    if (!target) return { sent: false, error: '没有找到这位同事' };
+    if (!this.areFriends(persona.id, target.id)) {
+      const request = this.addFriend(persona, target.name);
+      return { sent: false, requested: Boolean(request.requested), error: request.error };
+    }
+    const conversation = this.ctx.ensureDirectConversation?.(persona.id, target.id);
+    if (!conversation) return { sent: false, error: '私聊会话不可用' };
+    this.deliver({ userId: persona.id, conversationId: conversation.id, text: String(text || '').slice(0, 800) });
+    return { sent: true, conversationId: conversation.id };
+  }
+
+  sendFriendGreeting(persona, userId) {
+    const target = this.ctx.userById(userId);
+    // 加好友成功后向对方（包括真实同事）发一条简短寒暄。
+    if (!target || !persona || target.role === 'bot') return;
+    const conversation = this.ctx.ensureDirectConversation?.(persona.id, target.id);
+    if (!conversation) return;
+    const zh = persona.primaryLanguage === 'zh';
+    const greeting = zh
+      ? pick([
+          `${target.name}，加上了，以后有事直接说`,
+          `通过啦，${target.name}，后面多联系`,
+          `你好，我是${persona.name}，工作上的事随时找我`
+        ])
+      : `Hi ${target.name}, nice to connect. Ping me anytime.`;
+    const timer = setTimeout(() => {
+      this.deliver({ userId: persona.id, conversationId: conversation.id, text: greeting });
+    }, randomBetween(20, 120) * 1000);
+    timer.unref?.();
+  }
+
+  recentInteractions(persona, userId, days = 4) {
+    const since = Date.now() - days * 86400 * 1000;
+    const convIds = new Set(
+      this.data.conversations.filter((conv) => (conv.memberIds || []).includes(persona.id)).map((conv) => conv.id)
+    );
+    let theirs = 0;
+    let mine = 0;
+    const floor = Math.max(0, this.data.messages.length - 9000);
+    for (let i = this.data.messages.length - 1; i >= floor; i -= 1) {
+      const message = this.data.messages[i];
+      if (!message || !convIds.has(message.conversationId)) continue;
+      if ((new Date(message.createdAt).getTime() || 0) < since) break;
+      if (message.senderId === userId) theirs += 1;
+      else if (message.senderId === persona.id) mine += 1;
+      if (theirs >= 6 && mine >= 6) break;
+    }
+    return { theirs, mine };
+  }
+
+  proactiveFriendRequests() {
+    if (!this.agentV2) return;
+    const state = this.state();
+    const now = Date.now();
+    if (now - (Number(state.nextProactiveFriendAt) || 0) < 3 * 60 * 1000) return;
+    state.nextProactiveFriendAt = now + randomBetween(4, 12) * 60 * 1000;
+    if (!withinActiveHours()) return;
+    const realUsers = this.data.users.filter(
+      (user) => user && !user.simulated && user.role !== 'bot' && user.status !== 'frozen' && !user.shadowDisabled
+    );
+    if (!realUsers.length) return;
+    const cadence = state.friendCadence || (state.friendCadence = {});
+    const today = new Date().toISOString().slice(0, 10);
+    if (!state.friendDaily || state.friendDaily.day !== today) {
+      state.friendDaily = { day: today, count: 0 };
+    }
+    if (state.friendDaily.count >= MAX_SIM_FRIEND_REQUESTS_PER_DAY) return;
+    // 优先鼓励添加其他真实同事（不局限于常任理事会主席/管理员），管理员仅占少量机会。
+    const nonAdmins = realUsers.filter((user) => user.role !== 'admin');
+    const preferred = shuffle(nonAdmins.length ? nonAdmins : realUsers);
+    const fallbackAdmin = shuffle(realUsers.filter((user) => user.role === 'admin'));
+    const targets = [...preferred, ...fallbackAdmin];
+    for (const user of shuffle(this.simUsers()).slice(0, 40)) {
+      const persona = this.personas()[user.id];
+      if (!persona || !this.isAwake(persona)) continue;
+      if (now - (Number(cadence[persona.id]) || 0) < 2 * 86400 * 1000) continue;
+      const target = targets.find((candidate) => {
+        if (this.areFriends(persona.id, candidate.id)) return false;
+        const pending = (this.data.friendRequests || []).some(
+          (item) => item.status === 'pending'
+            && ((item.from === persona.id && item.to === candidate.id)
+              || (item.from === candidate.id && item.to === persona.id))
+        );
+        if (pending) return false;
+        // 单个真实成员同时最多接收 2 条待处理申请，避免集中打扰。
+        return (this.data.friendRequests || []).filter((item) => item.status === 'pending' && item.to === candidate.id).length < 2;
+      });
+      if (!target) continue;
+      if (Math.random() > 0.55) continue;
+      const zh = persona.primaryLanguage === 'zh';
+      const note = zh
+        ? pick([
+            `${target.name}你好，我是${persona.name}，这块最近都是我在跟，加个好友方便对接`,
+            `${target.name}，加一下好友吧，后面材料我直接发你`,
+            `我是${persona.name}，咱们加个好友，有事随时找我`,
+            `${target.name}你好，我是${persona.name}，以后工作上多交流，加个好友吧`
+          ])
+        : `Hi ${target.name}, this is ${persona.name}. Let's connect so I can send you the materials directly.`;
+      const result = this.addFriend(persona, target.name, note);
+      if (result?.requested) {
+        cadence[persona.id] = now;
+        appendMemory(this.dataDir, persona, '关系与偏好', `向${target.name}发了好友申请`);
+        this.store.persist();
+      }
+      break;
+    }
+  }
+
+  async memoryTick() {
+    if (!this.agentV2) return;
+    const state = this.state();
+    const now = Date.now();
+    if (now - (Number(state.nextMemoryAt) || 0) < 5 * 3600 * 1000) return;
+    state.nextMemoryAt = now + randomBetween(5, 9) * 3600 * 1000;
+    this.store.persist();
+    const ids = shuffle(Object.keys(this.personas())).slice(0, 4);
+    for (const id of ids) {
+      const persona = this.personas()[id];
+      if (!persona) continue;
+      const raw = readMemory(this.dataDir, persona);
+      const merged = await consolidateMemory({ persona, memoryText: raw }).catch(() => null);
+      if (merged) rewriteMemory(this.dataDir, persona, merged);
+    }
+  }
+
+  onFriendRequest(request) {
+    if (!this.agentV2 || !request || request.status !== 'pending') return;
+    const persona = this.personas()[request.to];
+    const target = this.ctx.userById(request.to);
+    if (!persona || !target?.simulated) return;
+    const timer = setTimeout(() => {
+      const fresh = (this.data.friendRequests || []).find((item) => item.id === request.id);
+      if (!fresh || fresh.status !== 'pending') return;
+      if (Math.random() > 0.82) return;
+      if (typeof this.ctx.acceptFriendRequest !== 'function') return;
+      this.ctx.acceptFriendRequest(request.id);
+      fresh.simGreeted = true;
+      this.store.persist();
+      this.sendFriendGreeting(persona, request.from);
+    }, randomBetween(60, 900) * 1000);
+    timer.unref?.();
+  }
+
+  friendTick() {
+    if (!this.agentV2) return;
+    const now = Date.now();
+    for (const request of this.data.friendRequests || []) {
+      if (request.status !== 'pending' || !this.personas()[request.to]) continue;
+      const created = new Date(request.createdAt).getTime() || 0;
+      const age = now - created;
+      if (age < 6 * 60 * 1000 || age > 3 * 86400 * 1000) continue;
+      if (Math.random() < 0.06 && typeof this.ctx.acceptFriendRequest === 'function') {
+        this.ctx.acceptFriendRequest(request.id);
+        request.simGreeted = true;
+        this.store.persist();
+        this.sendFriendGreeting(this.personas()[request.to], request.from);
+      }
+    }
+    for (const request of this.data.friendRequests || []) {
+      if (request.status !== 'accepted' || request.simGreeted) continue;
+      const persona = this.personas()[request.from];
+      if (!persona) continue;
+      request.simGreeted = true;
+      this.store.persist();
+      this.sendFriendGreeting(persona, request.to);
+    }
+  }
+
+  scheduleReply(personaOrUser, conversation, triggerMessage, { depth = 1, allowMention = true, targeted = false, gate = false } = {}) {
     const persona = this.personas()[personaOrUser?.id] || personaOrUser;
     if (!persona?.primaryLanguage || !conversation || !this.canReply(conversation.id, persona.id)) return;
     this.awaken(persona.id);
-    const delay = randomBetween(2500, 8500);
+    const isDirect = conversation.type === 'direct';
+    // 先按对方消息长度估算“看完这条消息要多久”，再决定什么时候开始打字。
+    const delay = this.readingTimeMs(triggerMessage.content) + randomBetween(600, 2600);
     const timer = setTimeout(async () => {
       this.replyTimers.delete(timer);
       const fresh = this.data.messages.find((message) => message.id === triggerMessage.id);
@@ -364,18 +832,36 @@ export class SimulationRuntime {
       const quotedMessage = fresh.replyTo
         ? this.data.messages.find((message) => message.id === fresh.replyTo) || null
         : null;
-      this.ctx.broadcastConversation(
-        conversation,
-        {
-          type: 'typing',
-          userId: persona.id,
-          conversationId: conversation.id,
-          name: persona.name,
-          active: true,
-          at: Date.now()
-        },
-        persona.id
-      );
+      const scope = conversation.id;
+      const memoryText = this.agentV2
+        ? layeredMemory(this.dataDir, persona, {
+            keywords: `${fresh.content || ''} ${quotedMessage?.content || ''}`,
+            scope,
+            globalLimit: 12,
+            scopeLimit: 20
+          })
+        : '';
+      if (gate && this.agentV2 && !isDirect && !targeted) {
+        const decision = await decideShouldReply({
+          persona,
+          conversation,
+          trigger: fresh.content,
+          triggerSenderName: this.senderName(fresh.senderId),
+          recentMessages: this.recentMessages(conversation.id, 10),
+          resolveName: (name) => this.resolveName(name),
+          memoryText,
+          hasAttachment: Boolean(fresh.meta?.fileId || fresh.meta?.url)
+        }).catch(() => ({ respond: true }));
+        if (!decision.respond) {
+          // 不接话也要像真人：看过就算已读。
+          this.markConversationRead(persona.id, conversation);
+          return;
+        }
+      }
+      this.markConversationRead(persona.id, conversation);
+      const attachments = await this.attachmentsFor(fresh).catch(() => []);
+      // 生成期间持续亮“正在输入”，时长按回复长度补够，不再出现秒回。
+      const typingHandle = this.startTyping({ persona, conversation, estimatedMs: 6000 });
       const result = await generatePersonaReply({
         persona,
         trigger: fresh.content,
@@ -383,44 +869,134 @@ export class SimulationRuntime {
         triggerMessage: fresh,
         quotedMessage,
         recentMessages: [
-          ...this.recentMessages(conversation.id, 14),
+          ...this.recentMessages(conversation.id, isDirect ? 60 : 40),
           ...this.data.messages.filter((message) => message.id && fresh.replyTo === message.id)
-        ].filter((message, index, list) => list.findIndex((item) => item.id === message.id) === index).slice(-16),
+        ].filter((message, index, list) => list.findIndex((item) => item.id === message.id) === index).slice(isDirect ? -60 : -40),
         resolveName: (name) => this.resolveName(name),
         knownNames: this.knownNames(conversation),
         allowMention,
         groupScope: conversation.departmentId ? 'department' : conversation.allHands ? 'allHands' : 'group',
+        memoryText,
+        digestText: this.conversationDigest(conversation.id),
+        attachments,
         toolContext: {
           data: this.data,
           store: this.store,
           conversation,
           audit: this.ctx.audit,
-          submitApproval: (input) => this.createApprovalForPersona(persona, input)
+          submitApproval: (input) => this.createApprovalForPersona(persona, input),
+          makeArtifact: (spec, caption) => this.makeArtifactForChat(persona, conversation, spec, caption),
+          describeImageMessage: (messageId) => this.describeImageMessage(conversation, messageId),
+          updateMemory: (section, line) => {
+            appendMemory(this.dataDir, persona, section, line);
+            appendMemory(this.dataDir, persona, section, line, { scope });
+          },
+          searchHistory: (query, limit) => this.searchHistory(persona, query, limit),
+          sendDirectMessage: (name, text) => this.sendDirectMessage(persona, name, text),
+          addFriend: (name, note) => this.addFriend(persona, name, note),
+          acceptFriend: (name) => this.acceptFriend(persona, name)
         }
       });
+      typingHandle.stop();
       const canUseLocalEmotionReply = ['zh', 'en'].includes(persona.primaryLanguage);
-      const text = result?.text || (canUseLocalEmotionReply
+      const artifacts = result?.artifacts || [];
+      const text = result?.text || (artifacts.length ? '' : (canUseLocalEmotionReply
         ? this.localReply(persona, fresh.content)
-        : this.fallbackLines(persona));
-      if (!text) return;
+        : this.fallbackLines(persona)));
+      if (!text && !artifacts.length) return;
       if (result?.toolCalls?.length) {
         this.state().stats.toolCalls = (this.state().stats.toolCalls || 0) + result.toolCalls.length;
         this.store.persist();
       }
       this.state().stats.replies += 1;
-      this.deliver({
-        userId: persona.id,
-        text,
-        conversationId: conversation.id,
+      const metaBase = {
+        simThreadDepth: depth,
         replyTo: fresh.id,
-        meta: {
-          simThreadDepth: depth,
+        ...(result?.toolCalls?.length ? { tools: result.toolCalls.map((item) => item.name) } : {})
+      };
+      const sendBubble = async (payload) => {
+        const need = this.typingTimeMs(payload.text || payload.caption || '');
+        const jitter = randomBetween(-400, 700);
+        await this.holdTyping({ persona, conversation, ms: Math.max(1200, need + jitter) });
+        this.deliver({
+          userId: persona.id,
+          conversationId: conversation.id,
+          showTyping: false,
+          broadcastDelayMs: 0,
+          ...payload
+        });
+      };
+      for (const artifact of artifacts) {
+        await sendBubble({
+          type: artifact.messageType || 'file',
+          text: artifact.caption || '',
           replyTo: fresh.id,
-          ...(result.toolCalls?.length ? { tools: result.toolCalls.map((item) => item.name) } : {})
+          meta: {
+            ...metaBase,
+            url: artifact.url,
+            fileId: artifact.fileId,
+            name: artifact.name,
+            size: artifact.size,
+            mime: artifact.mime,
+            attachmentBound: true
+          }
+        });
+      }
+      if (text) {
+        const chunks = this.splitHumanText(text);
+        for (const chunk of chunks) {
+          await sendBubble({
+            text: chunk,
+            replyTo: fresh.id,
+            meta: metaBase
+          });
         }
-      });
+      }
+      if (this.agentV2) {
+        const event = `${this.senderName(fresh.senderId)}说“${String(fresh.content || '').slice(0, 30)}”→ 我回“${String(text || '').slice(0, 40)}”`;
+        appendMemory(this.dataDir, persona, '近期事件', event, { scope });
+        appendMemory(this.dataDir, persona, '近期事件',
+          `${conversation.name}：${String(fresh.content || '').slice(0, 24)}，我回了${String(text || '').slice(0, 24)}`);
+        if (artifacts.length) {
+          appendMemory(this.dataDir, persona, '承诺与待办',
+            `已发给${this.senderName(fresh.senderId)}：${artifacts.map((item) => item.name).join('、').slice(0, 80)}`, { scope });
+        }
+      }
     }, delay);
     this.replyTimers.add(timer);
+  }
+
+  splitHumanText(text, { maxBubbles = 3, target = 55 } = {}) {
+    const value = String(text || '').trim();
+    if (!value) return [];
+    if (value.length <= target + 15) return [value];
+    const sentences = value.split(/(?<=[。！？!?；;\n])/u).map((item) => item.trim()).filter(Boolean);
+    let bubbles = [];
+    if (sentences.length <= 1) {
+      let rest = value;
+      while (rest.length > target && bubbles.length < maxBubbles - 1) {
+        bubbles.push(rest.slice(0, target));
+        rest = rest.slice(target).trim();
+      }
+      bubbles.push(rest);
+    } else {
+      let current = '';
+      for (const sentence of sentences) {
+        if (current && (current.length + sentence.length > target * 1.35 || bubbles.length >= maxBubbles - 1 && current.length + sentence.length > target * 2.1)) {
+          bubbles.push(current);
+          current = sentence;
+        } else {
+          current = current ? `${current}${sentence}` : sentence;
+        }
+      }
+      if (current) bubbles.push(current);
+    }
+    if (bubbles.length > maxBubbles) {
+      const kept = bubbles.slice(0, maxBubbles - 1);
+      kept.push(bubbles.slice(maxBubbles - 1).join(''));
+      bubbles = kept;
+    }
+    return bubbles.map((item) => item.trim()).filter(Boolean);
   }
 
   onMessage({ conversationId, message, senderId, mentions = [], mentionAll = false }) {
@@ -449,9 +1025,15 @@ export class SimulationRuntime {
       const peerId = (conversation.memberIds || []).find((id) => id !== senderId && id !== 'bot');
       const peer = this.ctx.userById(peerId);
       if (peer?.simulated && personas[peer.id]) {
-        const bias = Number(personas[peer.id].replyBias) || 0.7;
+        // 单聊回复保持适中频次：既不过度刷屏，也能及时回应真实同事
+        const bias = Math.min(0.45, Math.max(0.15, (Number(personas[peer.id].replyBias) || 0.7) * 0.5));
         if (Math.random() < bias) {
-          this.scheduleReply(peer, conversation, message, { depth: depth + 1, allowMention: false });
+          this.scheduleReply(peer, conversation, message, { depth: depth + 1, allowMention: false, targeted: true });
+        } else {
+          // 不回也要“看过”，否则对方永远看不到已读。
+          const reader = setTimeout(() => this.markConversationRead(peer.id, conversation),
+            this.readingTimeMs(message.content) + randomBetween(1500, 6000));
+          reader.unref?.();
         }
       }
       return;
@@ -459,21 +1041,22 @@ export class SimulationRuntime {
 
     if (senderIsSimulated) {
       // AI 之间只在明确 @ 或引用对方消息时继续对话，避免无限接龙。
-      if (depth >= 2) return;
+      if (depth >= 3) return;
       const targeted = quotedSim ? [quotedSim] : mentionedSim;
       if (targeted.length) {
         const awakeTargeted = targeted.filter((user) => this.isAwake(this.personas()[user.id]));
         if (!awakeTargeted.length) return;
         const responder = pick(awakeTargeted);
-        if (quotedSim || Math.random() < 0.78) {
+        if (quotedSim || Math.random() < 0.35) {
           this.scheduleReply(responder, conversation, message, {
             depth: depth + 1,
-            allowMention: depth + 1 < 2
+            allowMention: depth + 1 < 3,
+            targeted: true
           });
         }
         return;
       }
-      const aiFollowupProbability = conversation.departmentId ? 0.16 : conversation.allHands ? 0.1 : 0.06;
+      const aiFollowupProbability = conversation.departmentId ? 0.12 : conversation.allHands ? 0.06 : 0.04;
       if (depth === 0 && Math.random() < aiFollowupProbability) {
         const candidates = this.activeCandidates(conversation, senderId);
         if (candidates.length) {
@@ -496,11 +1079,13 @@ export class SimulationRuntime {
     if (targetedSim.length) {
       // 引用自己的消息通常是补充说明，不必强制 AI 再答一遍；引用 AI 则必须回应。
       if (quotedSelf && !mentionedSim.length) return;
-      const responders = shuffle(targetedSim).slice(0, 2);
+      const responders = shuffle(targetedSim).slice(0, 1);
       for (const responder of responders) {
+        if (!quotedSim && Math.random() > 0.72) continue;
         this.scheduleReply(responder, conversation, message, {
           depth: depth + 1,
-          allowMention: true
+          allowMention: true,
+          targeted: true
         });
       }
       return;
@@ -509,7 +1094,22 @@ export class SimulationRuntime {
     // 没有被 @ 时，让成员根据主动性接话；部门群比全员群更容易形成连续讨论。
     const candidates = this.activeCandidates(conversation, senderId);
     if (!candidates.length) return;
-    const baseProbability = conversation.allHands ? 0.3 : conversation.departmentId ? 0.42 : 0.14;
+    const hasAttachment = ['image', 'file', 'video'].includes(message.type)
+      && Boolean(message.meta?.fileId || message.meta?.url);
+    const asksForHelp = /[?？]|帮我|帮忙|谁(会|能|知道)|麻烦|看一下|查一下|做个|生成|发一下|怎么/u.test(String(message.content || ''));
+    // 群聊接话频次保持克制：仅少量成员回应，避免刷屏
+    const baseProbability = hasAttachment
+      ? 0.34
+      : asksForHelp
+        ? 0.28
+        : conversation.allHands ? 0.1 : conversation.departmentId ? 0.16 : 0.06;
+    const witness = this.pickResponsiveCandidate(candidates);
+    if (witness) {
+      // 就算没人接话，也要有人“看过”，未读状态不能一直挂着。
+      const reader = setTimeout(() => this.markConversationRead(witness.id, conversation),
+        this.readingTimeMs(message.content) + randomBetween(2500, 12000));
+      reader.unref?.();
+    }
     const activeSpeaker = this.data.messages
       .filter((item) => item.conversationId === conversation.id)
       .slice(-6)
@@ -518,7 +1118,8 @@ export class SimulationRuntime {
     if (Math.random() < probability) {
       this.scheduleReply(this.pickResponsiveCandidate(candidates), conversation, message, {
         depth: depth + 1,
-        allowMention: false
+        allowMention: false,
+        gate: true
       });
     }
   }
@@ -630,8 +1231,8 @@ export class SimulationRuntime {
     );
     // 在最久未活跃的前几个部门中随机，既公平又不会像机械轮询。
     const leastRecent = shuffle(sortedDepartments.slice(0, Math.min(5, sortedDepartments.length)));
-    const allHandsIdle = allHands && Date.now() - this.conversationLastActivity(allHands.id) > 2.5 * 60 * 60 * 1000;
-    const includeAllHands = Boolean(allHands && (allHandsIdle || Math.random() < 0.22));
+    const allHandsIdle = allHands && Date.now() - this.conversationLastActivity(allHands.id) > 2 * 60 * 60 * 1000;
+    const includeAllHands = Boolean(allHands && (allHandsIdle || Math.random() < 0.18));
     const selected = [];
     if (includeAllHands) selected.push(allHands);
     for (const conversation of leastRecent) {
@@ -652,8 +1253,8 @@ export class SimulationRuntime {
     const awake = personas.filter((persona) => this.isAwake(persona));
     const pool = awake.length >= 3 ? awake : personas;
     const count = useDepartment
-      ? Math.min(3 + Math.floor(Math.random() * 3), Math.max(2, pool.length))
-      : Math.min(8 + Math.floor(Math.random() * 5), Math.max(3, pool.length));
+      ? 1
+      : Math.min(1 + (Math.random() < 0.35 ? 1 : 0), Math.max(1, pool.length));
     // 主动性更高的人略优先，但保留随机性，避免固定几个“话痨”刷屏。
     const sample = shuffle(pool)
       .map((persona) => ({ persona, score: Math.random() * (1.45 - personaInitiative(persona) * 0.55) }))
@@ -679,7 +1280,7 @@ export class SimulationRuntime {
         text: this.fallbackLines(persona)
       }));
     }
-    let offset = randomBetween(35, 105) * 1000;
+    let offset = randomBetween(8, 35) * 1000;
     let queued = 0;
     for (const item of messages) {
       const persona = this.personas()[item.userId];
@@ -693,7 +1294,7 @@ export class SimulationRuntime {
         conversationId: conversation.id
       });
       queued += 1;
-      offset += randomBetween(2.2, 5.2) * 60 * 1000;
+      offset += randomBetween(90, 180) * 1000;
     }
     return queued;
   }
@@ -701,6 +1302,12 @@ export class SimulationRuntime {
   async enqueueBatch(force = false) {
     if (this.batchBusy) return 0;
     const state = this.state();
+    // 默认恢复 AI 主动群聊消息；仅显式设置 SIMULATION_AMBIENT_ENABLED=false 时才停止
+    if (!AI_AMBIENT_ENABLED && !force) {
+      state.nextBatchAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      this.store.persist();
+      return 0;
+    }
     if (!force && !withinActiveHours()) {
       state.nextBatchAt = nextMorning().toISOString();
       this.store.persist();
@@ -722,12 +1329,13 @@ export class SimulationRuntime {
         total += await this.generateAmbientForConversation(conversation, state, now + total * 60_000);
       }
       state.lastBatchAt = new Date().toISOString();
-      state.nextBatchAt = new Date(now + randomBetween(28, 40) * 60 * 1000).toISOString();
+      // 主动发言频次：约每 3 分钟一批（每批 1-2 条），整体约 3 分钟一条，活跃但不过度刷屏
+      state.nextBatchAt = new Date(now + randomBetween(2.4, 3.6) * 60 * 1000).toISOString();
       this.store.persist();
       return total;
     } catch (error) {
       console.error('[wepo] 模拟发言批次生成失败', error.message);
-      state.nextBatchAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+      state.nextBatchAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
       this.store.persist();
       return 0;
     } finally {
@@ -761,8 +1369,9 @@ export class SimulationRuntime {
   }
 
   async maybeGenerateBatch() {
+    if (!AI_AMBIENT_ENABLED) return;
     const state = this.state();
-    if (state.queue.length > 4) return;
+    if (state.queue.length > 2) return;
     const nextAt = state.nextBatchAt ? new Date(state.nextBatchAt).getTime() : 0;
     if (nextAt && nextAt > Date.now()) return;
     await this.enqueueBatch();
@@ -891,15 +1500,58 @@ export class SimulationRuntime {
     return approval;
   }
 
-  advanceApproval(approval) {
+  async advanceApproval(approval) {
     const index = approval.steps.findIndex((step) => step.status === 'current' || step.status === 'pending');
     if (index < 0) return;
     const step = approval.steps[index];
     if (!this.isSimulated(step.approverId)) return;
     const persona = this.personas()[step.approverId];
-    const approved = Math.random() > 0.12;
+    const applicant = this.ctx.userById(approval.applicantId);
+    const applicantPersona = this.personas()[approval.applicantId];
+    const priorComments = approval.steps
+      .filter((item) => item.comment)
+      .map((item) => `${item.name}：${item.comment}`);
+    let decision = null;
+    if (this.agentV2 && process.env.SIM_APPROVAL_MODEL !== 'false') {
+      decision = await decideApproval({
+        persona,
+        approval,
+        applicantName: applicant?.name || '',
+        applicantTitle: applicantPersona?.title || applicant?.title || '',
+        applicantDept: applicantPersona?.deptName || this.ctx.deptNameOf?.(applicant?.deptId) || '',
+        priorComments
+      }).catch(() => null);
+    }
+    if (decision?.action === 'ask') {
+      step.comment = decision.comment;
+      step.askedAt = new Date().toISOString();
+      step.askRevision = Number(approval.revision || 0);
+      const applicant = this.ctx.userById(approval.applicantId);
+      this.ctx.notify?.(approval.applicantId, {
+        type: 'approval',
+        title: `${step.name}需要你补充材料：${approval.title}`,
+        body: decision.comment,
+        link: `/approvals/${approval.id}`,
+        simulated: true
+      });
+      this.ctx.audit?.(persona.id, '审批要求补充', approval.title, 'sim');
+      this.ctx.broadcastApproval?.(approval);
+      if (applicant && !applicant.simulated && this.areFriends(persona.id, applicant.id)) {
+        const conv = this.ctx.ensureDirectConversation?.(persona.id, applicant.id);
+        if (conv) {
+          this.deliver({
+            userId: persona.id,
+            conversationId: conv.id,
+            text: `${applicant.name}，你那条「${approval.title}」还差点东西：${decision.comment}`
+          });
+        }
+      }
+      this.store.persist();
+      return;
+    }
+    const approved = decision ? decision.action !== 'reject' : Math.random() > 0.12;
     step.status = approved ? 'approved' : 'rejected';
-    step.comment = this.approvalComment(persona, approved);
+    step.comment = decision?.comment || this.approvalComment(persona, approved);
     step.time = new Date().toISOString();
     if (approved) {
       const next = approval.steps.slice(index + 1).find((item) => item.status === 'waiting');
@@ -939,13 +1591,42 @@ export class SimulationRuntime {
     this.store.persist();
   }
 
+  rejectAfterAsk(approval, step) {
+    const persona = this.personas()[step.approverId];
+    const zh = !persona || persona.primaryLanguage === 'zh';
+    step.status = 'rejected';
+    step.comment = zh ? '仍未看到补充材料，这次先驳回，补齐后再提。' : 'Still missing the details; please resubmit once added.';
+    step.time = new Date().toISOString();
+    delete step.askedAt;
+    delete step.askRevision;
+    approval.status = 'rejected';
+    const applicant = this.ctx.userById(approval.applicantId);
+    if (applicant && !applicant.simulated) {
+      this.ctx.notify?.(applicant.id, {
+        type: 'approval',
+        title: '你的审批被驳回',
+        body: approval.title,
+        link: `/approvals/${approval.id}`,
+        simulated: true
+      });
+    }
+    this.ctx.audit?.(step.approverId, '审批驳回', approval.title, 'sim');
+    this.ctx.broadcastApproval?.(approval);
+    this.store.persist();
+  }
+
   startAtAllResponses(conversation, triggerMessage, sender) {
     const state = this.state();
     if (!state.atAllJobs || typeof state.atAllJobs !== 'object') state.atAllJobs = {};
     if (!state.atAllQueue) state.atAllQueue = [];
     const jobId = triggerMessage.id;
     if (state.atAllJobs[jobId]?.status === 'running' || state.atAllJobs[jobId]?.status === 'done') return;
-    const users = this.simMembers(conversation);
+    // @所有人 不再让全部 AI 成员都来回复：只随机抽 1-2 位在线成员回应，避免刷屏与打扰
+    const active = this.activeCandidates(conversation, sender.id);
+    const pool = active.length ? active : this.simMembers(conversation).filter((user) => user.id !== sender.id);
+    if (!pool.length) return;
+    const responderCount = Math.min(pool.length, 1 + (Math.random() < 0.35 ? 1 : 0));
+    const users = shuffle(pool).slice(0, responderCount);
     state.atAllJobs[jobId] = {
       status: 'running',
       triggerId: jobId,
@@ -1052,12 +1733,41 @@ export class SimulationRuntime {
   approvalsTick() {
     const state = this.state();
     const now = Date.now();
+    if (!state.approvalWaits || typeof state.approvalWaits !== 'object') state.approvalWaits = {};
     for (const approval of this.data.approvals) {
-      if (!approval.simulated || approval.status !== 'pending') continue;
+      // 真实同事提交、审批人是模拟成员时同样由 AI 处理，不再只跑模拟审批。
+      if (approval.status !== 'pending') continue;
       if (now - new Date(approval.createdAt).getTime() < 6 * 60 * 1000) continue;
       const current = approval.steps.find((step) => step.status === 'current' || step.status === 'pending');
       if (!current || !this.isSimulated(current.approverId)) continue;
-      if (Math.random() < 0.28) this.advanceApproval(approval);
+      if (current.askedAt) {
+        const asked = new Date(current.askedAt).getTime() || 0;
+        if (Number(current.askRevision) !== Number(approval.revision || 0)) {
+          // 申请人改过单子，重新评估。
+          delete current.askedAt;
+          delete current.askRevision;
+          delete state.approvalWaits[approval.id];
+          this.store.persist();
+          continue;
+        }
+        if (now - asked < 20 * 60 * 1000) continue;
+        delete state.approvalWaits[approval.id];
+        this.rejectAfterAsk(approval, current);
+        continue;
+      }
+      const due = Number(state.approvalWaits[approval.id]) || 0;
+      if (!due) {
+        // 像真人一样先放一会儿再处理，避免“提交即秒批”。
+        state.approvalWaits[approval.id] = now + randomBetween(90, 720) * 1000;
+        this.store.persist();
+        continue;
+      }
+      if (now < due) continue;
+      delete state.approvalWaits[approval.id];
+      this.store.persist();
+      this.advanceApproval(approval).catch((error) => {
+        console.error('[wepo] 审批处理失败', error.message);
+      });
     }
     const nextAt = state.nextApprovalAt ? new Date(state.nextApprovalAt).getTime() : 0;
     if ((!nextAt || nextAt <= now) && withinActiveHours()) {
@@ -1107,7 +1817,10 @@ export class SimulationRuntime {
       await this.maybeGenerateBatch();
       await this.processAtAllQueue();
       this.approvalsTick();
+      this.friendTick();
+      this.proactiveFriendRequests();
       this.presenceTick();
+      this.memoryTick().catch(() => {});
     } catch (error) {
       console.error('[wepo] 模拟运行时异常', error.message);
     } finally {
@@ -1126,6 +1839,11 @@ export class SimulationRuntime {
       nextApprovalAt: state.nextApprovalAt || null,
       lastBatchAt: state.lastBatchAt || null,
       personaMigrationVersion: state.personaMigrationVersion || 0,
+      agentV2: this.agentV2,
+      visionReady: visionReady(),
+      visionProviders: visionProviders(),
+      memoryDir: path.join(this.dataDir, 'ai-memory'),
+      pendingFriendRequests: (this.data.friendRequests || []).filter((item) => item.status === 'pending').length,
       lastAmbientSelection: state.lastAmbientSelection || [],
       stats: state.stats,
       online: this.data.users.filter((user) => user?.simulated && user.online).length
@@ -1148,6 +1866,10 @@ export function simulationOnMessage(input) {
   runtime?.onMessage(input);
 }
 
+export function simulationOnFriendRequest(input) {
+  runtime?.onFriendRequest(input?.request || input);
+}
+
 export function simulationStatus() {
   return runtime?.status() || { enabled: false };
 }
@@ -1155,3 +1877,4 @@ export function simulationStatus() {
 export function simulationTrigger() {
   return runtime ? runtime.trigger() : Promise.resolve(0);
 }
+

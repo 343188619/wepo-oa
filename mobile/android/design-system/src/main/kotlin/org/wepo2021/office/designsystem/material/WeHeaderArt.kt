@@ -53,7 +53,6 @@ internal fun headerThemeFor(title: String): HeaderTheme {
         has("消息", "聊天", "Message", "Chat") -> HeaderTheme(HeaderGlyph.Chat, "WEPO · MESSAGES", Color(0xFF1C4B45), sand)
         has("通讯录", "群成员", "好友", "新建群聊", "Contact", "Member", "Group") -> HeaderTheme(HeaderGlyph.People, "WEPO · CONTACTS", Color(0xFF1E4E58), mint)
         has("工作台", "Workbench") -> HeaderTheme(HeaderGlyph.Grid, "WEPO · WORKSPACE", Color(0xFF2A4A3E), amber)
-        has("全球加速", "加速", "Boost", "Accel") -> HeaderTheme(HeaderGlyph.Globe, "WEPO · GLOBAL", Color(0xFF1B3F5C), sky)
         has("我的", "编辑资料", "资料", "Profile") -> HeaderTheme(HeaderGlyph.User, "WEPO · PROFILE", Color(0xFF2E4A44), sand)
         has("云盘", "Drive") -> HeaderTheme(HeaderGlyph.Folder, "WEPO · CLOUD", Color(0xFF224A5A), mint)
         has("公文", "Document") -> HeaderTheme(HeaderGlyph.Doc, "WEPO · DOCUMENTS", Color(0xFF3A4736), amber)

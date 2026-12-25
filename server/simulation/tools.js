@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { searchWeb, newsDigest } from './websearch.js';
 
 /**
  * 模拟成员可调用的 OA 工具。
@@ -263,6 +264,180 @@ export const TOOL_DEFINITIONS = [
           form: { type: 'object', description: '审批表单字段和值，保持简短' }
         },
         required: ['type', 'title', 'reason'],
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_web',
+      description: '联网搜索网页。需要了解实时信息、新闻、资料、价格、政策或你不确定的事实时调用；返回标题、链接和摘要。',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '搜索词，具体一些，例如“2026年12月 人工智能 新闻”' }
+        },
+        required: ['query'],
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'today_news',
+      description: '获取今天的最新新闻摘要。对方问“最近发生了什么/今天新闻/有什么新鲜事”时调用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          topic: { type: 'string', description: '可选主题，例如 科技、财经、体育、国际' }
+        },
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'look_at_image',
+      description: '查看并理解聊天里的图片（识别文字、界面、数据、场景）。当对方发图或提到之前发过的图片时调用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          messageId: { type: 'string', description: '可选，图片消息 id；不填则看当前会话最近一张图片' }
+        },
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'make_image',
+      description: '生成一张图片并发送到当前聊天。适合做工作速览卡片、数据条形图、通知海报。生成后会作为图片消息发出。',
+      parameters: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: ['card', 'chart'], description: 'card=文字卡片，chart=条形图' },
+          title: { type: 'string' },
+          subtitle: { type: 'string' },
+          lines: { type: 'array', items: { type: 'string' }, description: 'card 的要点，最多 10 条' },
+          labels: { type: 'array', items: { type: 'string' }, description: 'chart 的标签' },
+          values: { type: 'array', items: { type: 'number' }, description: 'chart 的数值' },
+          unit: { type: 'string', description: 'chart 数值单位，例如 次、万元' },
+          caption: { type: 'string', description: '随图片发送的一句说明，自然口语' }
+        },
+        required: ['kind', 'title'],
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'make_document',
+      description: '生成办公文件并发送到当前聊天：docx 文档、xlsx 表格、pdf、csv、txt、md。生成后会作为文件消息发出。',
+      parameters: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: ['docx', 'xlsx', 'pdf', 'csv', 'txt', 'md'] },
+          title: { type: 'string' },
+          paragraphs: { type: 'array', items: { type: 'string' }, description: '正文段落，docx/pdf/txt/md 使用' },
+          tables: {
+            type: 'array',
+            description: 'docx/pdf 里的表格，最多 4 个',
+            items: {
+              type: 'object',
+              properties: {
+                headers: { type: 'array', items: { type: 'string' } },
+                rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } }
+              },
+              additionalProperties: false
+            }
+          },
+          columns: { type: 'array', items: { type: 'string' }, description: 'xlsx 表头' },
+          rows: { type: 'array', description: 'xlsx/csv 数据行', items: { type: 'array', items: {} } },
+          caption: { type: 'string', description: '随文件发送的一句说明' }
+        },
+        required: ['kind', 'title'],
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'send_direct_message',
+      description: '给某位同事发起或继续私聊，发送一条消息。仅限好友；不是好友时会先发好友申请。',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: '对方姓名' },
+          text: { type: 'string', description: '要私聊发送的内容' }
+        },
+        required: ['name', 'text'],
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'add_friend',
+      description: '向某位同事发送好友申请。对方明确希望加好友、或工作确实需要长期联系时调用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          note: { type: 'string', description: '申请留言，自然一句话' }
+        },
+        required: ['name'],
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'accept_friend',
+      description: '通过某位同事发来的好友申请。',
+      parameters: {
+        type: 'object',
+        properties: { name: { type: 'string' } },
+        required: ['name'],
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'update_memory',
+      description: '把值得长期记住的信息写进自己的 memory.md。只记录事实、关系、偏好、承诺与待办，不要记录寒暄。',
+      parameters: {
+        type: 'object',
+        properties: {
+          section: { type: 'string', enum: ['长期事实', '关系与偏好', '近期事件', '承诺与待办'] },
+          line: { type: 'string', description: '一句话，例如“张伟负责华东渠道，周三前要预算表”' }
+        },
+        required: ['section', 'line'],
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_history',
+      description: '翻查自己参与过的历史聊天，找以前的约定、文件、说法或上下文。',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '关键词，例如 预算、上线时间、发票' },
+          limit: { type: 'number', description: '最多返回条数，1-10' }
+        },
+        required: ['query'],
         additionalProperties: false
       }
     }
@@ -566,6 +741,91 @@ export async function executeSimTool(name, args = {}, ctx) {
             currentStep: approval.steps.find((step) => step.status === 'pending' || step.status === 'current')?.name || null
           }
         });
+      }
+
+      case 'search_web': {
+        const query = clip(args.query, 120);
+        if (!query) return fail('搜索词不能为空');
+        return ok(await searchWeb(query, { limit: 5 }));
+      }
+
+      case 'today_news': {
+        return ok(await newsDigest(clip(args.topic, 40), { limit: 6 }));
+      }
+
+      case 'look_at_image': {
+        if (typeof ctx.describeImageMessage !== 'function') return fail('读图服务暂不可用');
+        const description = await ctx.describeImageMessage(clip(args.messageId, 40));
+        return description ? ok({ description }) : fail('当前会话里没有可查看的图片');
+      }
+
+      case 'make_image':
+      case 'make_document': {
+        if (ctx.artifactConsumed) return fail('本轮已经发过一个文件了');
+        if (typeof ctx.makeArtifact !== 'function') return fail('文件生成服务暂不可用');
+        const isImage = name === 'make_image';
+        const allowedDoc = ['docx', 'xlsx', 'pdf', 'csv', 'txt', 'md'];
+        const kind = isImage
+          ? (['card', 'chart'].includes(args.kind) ? args.kind : 'card')
+          : (allowedDoc.includes(args.kind) ? args.kind : 'docx');
+        const spec = {
+          kind,
+          title: clip(args.title, 80),
+          subtitle: clip(args.subtitle, 80),
+          lines: Array.isArray(args.lines) ? args.lines.slice(0, 10).map((v) => clip(v, 120)) : [],
+          labels: Array.isArray(args.labels) ? args.labels.slice(0, 10).map((v) => clip(v, 40)) : [],
+          values: Array.isArray(args.values) ? args.values.slice(0, 10).map((v) => Number(v) || 0) : [],
+          unit: clip(args.unit, 12),
+          paragraphs: Array.isArray(args.paragraphs) ? args.paragraphs.slice(0, 60).map((v) => clip(v, 800)) : [],
+          tables: Array.isArray(args.tables) ? args.tables.slice(0, 4) : [],
+          columns: Array.isArray(args.columns) ? args.columns.slice(0, 26).map((v) => clip(v, 60)) : [],
+          rows: Array.isArray(args.rows) ? args.rows.slice(0, 2000) : []
+        };
+        const artifact = await ctx.makeArtifact(spec, clip(args.caption, 200));
+        if (!artifact) return fail('文件生成失败，可能内容过大');
+        ctx.artifactConsumed = true;
+        return ok({ artifact, note: '文件将在本轮回复中发送' });
+      }
+
+      case 'send_direct_message': {
+        if (ctx.writeConsumed) return fail('本轮最多执行一项外部操作');
+        if (typeof ctx.sendDirectMessage !== 'function') return fail('私聊服务暂不可用');
+        const result = await ctx.sendDirectMessage(clip(args.name, 40), clip(args.text, 800));
+        ctx.writeConsumed = true;
+        return result?.sent ? ok({ sent: true, conversationId: result.conversationId }) : ok(result || { sent: false });
+      }
+
+      case 'add_friend': {
+        if (ctx.writeConsumed) return fail('本轮最多执行一项外部操作');
+        if (typeof ctx.addFriend !== 'function') return fail('好友服务暂不可用');
+        const result = ctx.addFriend(clip(args.name, 40), clip(args.note, 120));
+        ctx.writeConsumed = true;
+        return result?.ok ? ok(result) : fail(result?.error || '添加好友失败');
+      }
+
+      case 'accept_friend': {
+        if (ctx.writeConsumed) return fail('本轮最多执行一项外部操作');
+        if (typeof ctx.acceptFriend !== 'function') return fail('好友服务暂不可用');
+        const result = ctx.acceptFriend(clip(args.name, 40));
+        ctx.writeConsumed = true;
+        return result?.ok ? ok(result) : fail(result?.error || '通过好友申请失败');
+      }
+
+      case 'update_memory': {
+        if (typeof ctx.updateMemory !== 'function') return fail('记忆服务暂不可用');
+        const section = ['长期事实', '关系与偏好', '近期事件', '承诺与待办'].includes(args.section)
+          ? args.section : '长期事实';
+        const line = clip(args.line, 200);
+        if (!line) return fail('记忆内容不能为空');
+        ctx.updateMemory(section, line);
+        return ok({ remembered: line, section });
+      }
+
+      case 'search_history': {
+        if (typeof ctx.searchHistory !== 'function') return fail('历史检索暂不可用');
+        const limit = Math.min(10, Math.max(1, Number(args.limit) || 6));
+        const messages = ctx.searchHistory(clip(args.query, 80), limit);
+        return ok({ messages });
       }
 
       default:

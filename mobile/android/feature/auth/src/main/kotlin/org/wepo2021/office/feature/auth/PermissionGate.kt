@@ -100,7 +100,7 @@ private data class GateItem(
 /**
  * 内部 OA 强制权限门禁：每次进入 App（冷启动与每次回到前台）都重新检测全部必要权限，
  * 缺失任意一项即展示本页并拦截所有交互；全部授予后自动进入应用。
- * 说明清楚每项权限与 DING、消息实时送达、全球加速不断线、考勤与通话的关系。
+ * 说明清楚每项权限与 DING、消息实时送达、考勤与通话的关系。
  */
 @Composable
 fun WePermissionGate(enabled: Boolean = true, content: @Composable () -> Unit = {}) {
@@ -341,16 +341,16 @@ fun WePermissionGate(enabled: Boolean = true, content: @Composable () -> Unit = 
             }
             Spacer(Modifier.height(18.dp))
             WeText(
-                text = if (zh) "开启全部权限\n保障消息与加速不掉线" else "Enable all permissions\nKeep messages & VPN alive",
+                text = if (zh) "开启全部权限\n保障消息实时不掉线" else "Enable all permissions\nKeep messages alive",
                 style = WeTheme.type.title1.copy(fontSize = 24.sp, lineHeight = 31.sp),
                 color = colors.headerInk,
             )
             Spacer(Modifier.height(8.dp))
             WeText(
                 text = if (zh) {
-                    "维科办公是内部 OA 系统，依靠后台常驻连接实时接收 DING、消息与全球加速隧道。请一次性授予以下全部权限，未完成将无法进入应用。"
+                    "维科办公是内部 OA 系统，依靠后台常驻连接实时接收 DING 与消息。请一次性授予以下全部权限，未完成将无法进入应用。"
                 } else {
-                    "WEPO Office is an internal OA app that relies on a persistent background connection for DING, messages and the VPN tunnel. Grant every permission below to continue."
+                    "WEPO Office is an internal OA app that relies on a persistent background connection for DING and messages. Grant every permission below to continue."
                 },
                 style = WeTheme.type.subhead,
                 color = colors.headerInk.copy(alpha = 0.78f),
@@ -375,12 +375,12 @@ fun WePermissionGate(enabled: Boolean = true, content: @Composable () -> Unit = 
                 val why = if (zh) listOf(
                     Triple(WeIcons.Ding, "DING 强提醒", "锁屏/息屏时全屏弹出 + 语音播报 + 强振动，必须开启通知、全屏提醒、悬浮窗、后台弹出界面与振动"),
                     Triple(WeIcons.Bell, "消息实时送达", "通知权限 + 悬浮通知 + 后台常驻，锁屏、桌面或其他应用上也能第一时间看到新消息"),
-                    Triple(WeIcons.Globe, "深度后台保活（全球加速不断线）", "前台服务 + 电池优化白名单 + 允许后台活动/后台运行不受限 + 自启动与关联启动 + 精确闹钟守护 + 后台数据不受限，息屏、锁屏、切后台后 DING、消息与 VPN 隧道仍保持在线"),
+                    Triple(WeIcons.Globe, "深度后台保活（消息与 DING 不掉线）", "前台服务 + 电池优化白名单 + 允许后台活动/后台运行不受限 + 自启动与关联启动 + 精确闹钟守护 + 后台数据不受限，息屏、锁屏、切后台后 DING 与消息仍保持在线"),
                     Triple(WeIcons.Shield, "业务功能完整可用", "考勤与后台远程定位（定位 + 后台定位「始终允许」）、通话与语音消息的相机麦克风、发送图片视频与云盘文件都需要对应权限；后台弹出界面用于在后台弹出 DING 与音视频来电接听界面"),
                 ) else listOf(
                     Triple(WeIcons.Ding, "DING critical alerts", "Full-screen popup, voice readout and strong vibration on the lock screen: notifications, full-screen alerts, overlay, background pop-up and vibration are all required"),
                     Triple(WeIcons.Bell, "Real-time messages", "Notifications + floating banners + background service so new messages reach you on the lock screen, home screen and above other apps"),
-                    Triple(WeIcons.Globe, "Deep background keep-alive", "Foreground service + battery whitelist + unrestricted background activity + auto-start/associated start + exact alarm watchdog + unrestricted background data keep DING, messages and the VPN alive when the screen is off"),
+                    Triple(WeIcons.Globe, "Deep background keep-alive", "Foreground service + battery whitelist + unrestricted background activity + auto-start/associated start + exact alarm watchdog + unrestricted background data keep DING and messages alive when the screen is off"),
                     Triple(WeIcons.Shield, "Complete business features", "Clock-in and background remote location (location + Allow all the time), camera & microphone for calls and voice messages, photos/videos and cloud drive files; background pop-up shows DING and incoming-call UI from the background"),
                 )
                 why.forEach { (icon, title, desc) ->
@@ -722,7 +722,7 @@ private fun buildGateItems(
     result += GateItem(
         key = "battery",
         title = if (zh) "电池优化白名单" else "Ignore battery optimization",
-        reason = if (zh) "加入后系统才不会冻结进程：DING 及时送达、消息不延迟、全球加速不断线" else "Prevents the system from freezing the app: timely DINGs, messages and an uninterrupted VPN",
+        reason = if (zh) "加入后系统才不会冻结进程：DING 及时送达、消息不延迟" else "Prevents the system from freezing the app: timely DINGs and messages",
         granted = batteryGranted,
         action = GateAction.Battery,
     )
@@ -736,7 +736,7 @@ private fun buildGateItems(
     result += GateItem(
         key = "exact",
         title = if (zh) "精确闹钟守护" else "Exact alarm watchdog",
-        reason = if (zh) "每分钟定时唤醒检查连接，防止息屏后进程休眠导致 DING 延迟或全球加速掉线" else "Wakes the app regularly to keep DING and the VPN alive when the screen is off",
+        reason = if (zh) "每分钟定时唤醒检查连接，防止息屏后进程休眠导致 DING 延迟或消息掉线" else "Wakes the app regularly to keep DING and messages alive when the screen is off",
         granted = exactGranted,
         action = GateAction.ExactAlarm,
     )
@@ -760,7 +760,7 @@ private fun buildGateItems(
     result += GateItem(
         key = "background",
         title = if (zh) "后台运行不受限制" else "Unrestricted background activity",
-        reason = if (zh) "系统「允许后台活动」与后台运行策略必须放开，否则息屏或切到后台后进程会被冻结，DING、消息与全球加速都会掉线" else "System background restriction must be off, otherwise the process is frozen when the screen is off and DING, messages and the VPN drop",
+        reason = if (zh) "系统「允许后台活动」与后台运行策略必须放开，否则息屏或切到后台后进程会被冻结，DING 与消息都会延迟" else "System background restriction must be off, otherwise the process is frozen when the screen is off and DING and messages are delayed",
         granted = bgUnrestricted,
         action = GateAction.BackgroundSettings,
     )
@@ -788,7 +788,7 @@ private fun buildGateItems(
     result += GateItem(
         key = "bgdata",
         title = if (zh) "后台数据不受限" else "Unrestricted background data",
-        reason = if (zh) "关闭流量节省对维科办公的后台限制，避免息屏后实时消息连接与全球加速被系统断开" else "Keep background data available under Data Saver so the realtime connection and VPN are not cut off when the screen is off",
+        reason = if (zh) "关闭流量节省对维科办公的后台限制，避免息屏后实时消息连接被系统断开" else "Keep background data available under Data Saver so the realtime connection is not cut off when the screen is off",
         granted = bgDataGranted,
         action = GateAction.DataUsageSettings,
     )
@@ -894,7 +894,7 @@ private fun appOpAllowed(context: Context, op: String): Boolean {
     return mode == AppOpsManager.MODE_ALLOWED || mode == AppOpsManager.MODE_DEFAULT
 }
 
-/** 后台数据是否被流量节省限制（受限时后台 WebSocket/消息/加速连接会被系统阻断）。 */
+/** 后台数据是否被流量节省限制（受限时后台 WebSocket/消息连接会被系统阻断）。 */
 private fun backgroundDataAllowed(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return true
     val cm = context.getSystemService(ConnectivityManager::class.java) ?: return true

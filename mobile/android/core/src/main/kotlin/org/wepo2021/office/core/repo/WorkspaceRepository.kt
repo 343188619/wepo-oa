@@ -195,7 +195,7 @@ class WorkspaceRepository(
     private val _updatePushes = MutableSharedFlow<JsonObject?>(extraBufferCapacity = 4)
     val updatePushes: SharedFlow<JsonObject?> = _updatePushes
 
-    /** AI 助手在会话中返回的客户端动作（打电话 / 清缓存 / 打开页面 / 全球加速）。 */
+    /** AI 助手在会话中返回的客户端动作（打电话 / 清缓存 / 打开页面）。 */
     private val _assistantActions = MutableSharedFlow<List<JsonObject>>(extraBufferCapacity = 6)
     val assistantActions: SharedFlow<List<JsonObject>> = _assistantActions
 
@@ -295,7 +295,7 @@ class WorkspaceRepository(
                 val needWork = failed.isNotEmpty() || missingOwnKey
                 // 退避节奏 4s → 8s → 15s → 30s，最多自动补同步 4 次；之后只在 keys:update / 重连时重置。
                 // 之前只要存在一条永久无法解密的旧消息，就会每 30 秒拉一次 300KB+ 的整份 bootstrap，
-                // 在移动网络/加速隧道里打满带宽，导致发消息/视频时 WS 频繁掉线重连。
+                // 在移动网络里打满带宽，导致发消息/视频时 WS 频繁掉线重连。
                 val delayMs = when {
                     !needWork -> {
                         keyPollStep = 0
@@ -3188,16 +3188,6 @@ class WorkspaceRepository(
                     dept = payload.str("freezeDept", "freezeDepartment"),
                     until = payload.epochMillis("frozenUntil", "freezeUntil"),
                 )
-            }
-            "accel:visibility" -> {
-                // 远控开关：管理员在后台切换后，立即更新当前用户并刷新底部导航与入口。
-                val enabled = payload.bool("accelEnabled") ?: payload.bool("accel_enabled") ?: false
-                val boot = _bootstrap.value
-                val me = boot.me
-                if (me != null) {
-                    _bootstrap.value = boot.copy(me = me.copy(accelEnabled = enabled))
-                }
-                refresh()
             }
             "app:config" -> _hotConfigUpdates.tryEmit(Unit)
             // 客户端更新推送：兼容多种事件名与嵌套结构（release / update / data 或直接扁平版本清单）

@@ -676,6 +676,8 @@ export function createSeed() {
     auditLogs,
     notifications,
     keys: {},
+    deviceKeys: {},
+    keyHistory: {},
     sessions: {},
     registerLinks: [],
     meta: { seededAt: new Date().toISOString(), version: 1 }
@@ -762,6 +764,8 @@ export function createCleanSeed({ adminUsername = 'admin', adminPassword = '', a
     auditLogs: [],
     notifications: [],
     keys: {},
+    deviceKeys: {},
+    keyHistory: {},
     sessions: {},
     registerLinks: [],
     meta: { seededAt: new Date().toISOString(), version: 1 }

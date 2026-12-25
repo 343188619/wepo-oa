@@ -54,15 +54,6 @@ buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://oa.example.com\"")
 
 调试构建可通过 `-PwepoServer=http://10.0.2.2:8787` 覆盖。
 
-### 未包含的二进制
-
-为控制仓库体积与第三方许可风险，以下内容**不在仓库中**：
-
-- `app/src/main/jniLibs/**/libclash.so`
-- `app/src/main/assets/accel/**`（GeoIP / GeoSite / ASN 数据）
-
-如不使用全球加速，可移除相关页面与依赖；如需要，请自行按许可放置对应文件。
-
 ### 原生能力
 
 - 相机、麦克风、定位、文件选择、通知权限
@@ -110,7 +101,7 @@ xcodebuild test \
 
 - Bundle ID、签名团队与 APNs 需替换为你自己的配置。
 - 服务端地址在 `WEPO/Core/Network/API.swift` 中配置。
-- iOS 端不包含 VPN / 全球加速模块。
+- iOS 端不包含 VPN 模块。
 
 ### 原生能力
 
@@ -139,7 +130,6 @@ xcodebuild test \
 | 会议 | ✅ | ✅ | ✅ |
 | 朋友圈 / 视频号 | ✅ | ✅ | ✅ |
 | 人事 / 管理后台 | ✅ | ✅ | ✅ |
-| 全球加速 | ✅ | ✅ | ➖（按产品决定排除） |
 | 音视频通话 | ✅ | WebView | WebView |
 
 > ✅ 原生实现；WebView 表示仅媒体房间复用 Web；➖ 表示不提供。

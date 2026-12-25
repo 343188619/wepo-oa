@@ -214,7 +214,6 @@ gradle :app:assembleDebug
 
 - 发布包必须使用**你自己的 keystore**，通过 `keystore.properties` 注入；仓库不包含任何签名文件。
 - 正式环境服务器地址在 `app/build.gradle.kts` 的 `DEFAULT_SERVER_URL` 中配置。
-- 为控制仓库体积与第三方许可风险，**未包含**全球加速所需的 `libclash.so` 与 Geo 数据；按需自行放置到 `app/src/main/jniLibs` 与 `app/src/main/assets/accel`，或移除加速模块。
 - 音视频、屏幕共享与实时转写通过受控 WebView 承载 WebRTC 房间，其余页面均为原生 Compose。
 
 ### iOS
@@ -238,7 +237,7 @@ xcodebuild test \
 ```
 
 - Bundle ID、签名团队与 APNs 证书需替换为你自己的配置。
-- iOS 端不包含 VPN / 全球加速模块。
+- iOS 端不包含 VPN 模块。
 - 工程当前以源码与静态检查交付；首次在 macOS 构建时请按 [mobile/ios/DEVELOPMENT.md](mobile/ios/DEVELOPMENT.md) 逐项验收。
 
 ## 测试与质量

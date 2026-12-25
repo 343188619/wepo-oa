@@ -173,7 +173,7 @@ object WepoNotifications {
             "后台常驻运行",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "常驻通知：保持消息、DING 与全球加速在线，防止被系统清理"
+            description = "常驻通知：保持消息与 DING 在线，防止被系统清理"
             setShowBadge(false)
             enableVibration(false)
             setSound(null, null)
@@ -332,10 +332,10 @@ object WepoNotifications {
         NotificationCompat.Builder(context, CHANNEL_KEEPALIVE)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("维科办公正在后台运行")
-            .setContentText("消息、DING 与全球加速保持在线 · 请勿清除本通知")
+            .setContentText("消息与 DING 保持在线 · 请勿清除本通知")
             .setStyle(
                 NotificationCompat.BigTextStyle()
-                    .bigText("消息、DING 与全球加速保持在线。为防止被系统清理，请在最近任务中下拉或长按锁定「维科办公」。"),
+                    .bigText("消息与 DING 保持在线。为防止被系统清理，请在最近任务中下拉或长按锁定「维科办公」。"),
             )
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Aperture, Heart, ImagePlus, MessageCircle, Search, Send, Trash2, X } from 'lucide-react';
+import { Aperture, Heart, ImagePlus, MessageCircle, Pencil, Search, Send, Share2, Trash2, X } from 'lucide-react';
 import { useApp } from '../store';
 import { api, withFileToken } from '../api';
 import type { Moment } from '../types';
@@ -23,6 +23,10 @@ export default function Moments() {
   const [openComments, setOpenComments] = useState<Record<string, boolean>>({});
   const [uploading, setUploading] = useState(false);
   const [coverUploading, setCoverUploading] = useState(false);
+  const [editMoment, setEditMoment] = useState<Moment | null>(null);
+  const [editContent, setEditContent] = useState('');
+  const [editVisibility, setEditVisibility] = useState('全员可见');
+  const [editBusy, setEditBusy] = useState(false);
   const [viewer, setViewer] = useState<{ images: { src: string; alt?: string }[]; index: number } | null>(null);
   const imageRef = useRef<HTMLInputElement>(null);
   const coverRef = useRef<HTMLInputElement>(null);
@@ -54,6 +58,47 @@ export default function Moments() {
       );
     });
   })();
+
+  const openEditMoment = (moment: Moment) => {
+    setEditMoment(moment);
+    setEditContent(moment.content || '');
+    setEditVisibility(moment.visibility || '全员可见');
+  };
+
+  const saveEditMoment = async () => {
+    if (!editMoment || editBusy) return;
+    setEditBusy(true);
+    try {
+      await api.patch(`/api/moments/${editMoment.id}`, { content: editContent, visibility: editVisibility });
+      setEditMoment(null);
+      await refresh();
+      toast('动态已更新', undefined, 'success');
+    } catch (error: any) {
+      toast('编辑失败', error.message, 'danger');
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  const shareMoment = async (moment: Moment) => {
+    const author = data.users.find((user) => user.id === moment.authorId)?.name || '同事';
+    const text = `${author}的朋友圈：${(moment.content || '[图片动态]').slice(0, 80)}`;
+    const link = `${location.origin}/moments`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'WEPO 朋友圈', text, url: link });
+        return;
+      } catch {
+        /* 用户取消分享时回退复制 */
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(`${text} ${link}`);
+      toast('动态链接已复制', '可粘贴发送给同事', 'success');
+    } catch {
+      window.prompt('复制动态链接', `${text} ${link}`);
+    }
+  };
 
   const like = async (moment: Moment) => {
     try {
@@ -308,7 +353,7 @@ export default function Moments() {
                 placeholder="搜索动态内容或发布人"
               />
             </div>
-            <span className="mono" style={{ fontSize: 8, color: 'var(--faint)' }}>
+            <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>
               {feed.length} POSTS
             </span>
           </div>
@@ -344,6 +389,11 @@ export default function Moments() {
                       <span>{author?.title} · {relativeTime(moment.createdAt)}</span>
                     </div>
                     <Tag>{moment.visibility}</Tag>
+                    {moment.authorId === me.id ? (
+                      <button className="icon-btn" aria-label="编辑动态" onClick={() => openEditMoment(moment)}>
+                        <Pencil size={13} />
+                      </button>
+                    ) : null}
                     {moment.authorId === me.id || me.role === 'admin' ? (
                       <button className="icon-btn" aria-label="删除动态" onClick={() => removeMoment(moment)}>
                         <Trash2 size={13} />
@@ -386,8 +436,11 @@ export default function Moments() {
                     >
                       <MessageCircle size={13} /> {moment.comments.length > 0 ? moment.comments.length : '评论'}
                     </button>
+                    <button onClick={() => void shareMoment(moment)}>
+                      <Share2 size={13} /> 分享
+                    </button>
                     <span className="grow" />
-                    <span className="mono" style={{ fontSize: 8, color: 'var(--faint)' }}>
+                    <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>
                       {moment.likes.slice(0, 4).map((uid) => data.users.find((u) => u.id === uid)?.name).filter(Boolean).join('、')}
                       {moment.likes.length > 4 ? ` 等 ${moment.likes.length} 人` : ''}
                     </span>
@@ -399,6 +452,17 @@ export default function Moments() {
                         <div key={item.id} className="comment">
                           <b>{data.users.find((u) => u.id === item.userId)?.name}</b>
                           {item.content}
+                          <button
+                            type="button"
+                            className="comment-reply"
+                            onClick={() => {
+                              const name = data.users.find((u) => u.id === item.userId)?.name || '';
+                              setOpenComments((prev) => ({ ...prev, [moment.id]: true }));
+                              setComments((prev) => ({ ...prev, [moment.id]: `@${name} ` }));
+                            }}
+                          >
+                            回复
+                          </button>
                           {item.userId === me.id || moment.authorId === me.id || me.role === 'admin' ? (
                             <button className="icon-btn comment-delete" aria-label="删除评论" onClick={() => removeComment(moment, item.id)}>
                               <X size={10} />
@@ -452,15 +516,15 @@ export default function Moments() {
           </div>
 
           <div className="publish-card">
-            <span className="mono" style={{ fontSize: 8, letterSpacing: '0.16em' }}>NEW POST</span>
-            <strong style={{ fontSize: 18, fontWeight: 900, letterSpacing: '-0.02em' }}>记录今天的工作</strong>
+            <span className="mono" style={{ fontSize: 11, letterSpacing: '0.16em' }}>NEW POST</span>
+            <strong style={{ fontSize: 20, fontWeight: 900, letterSpacing: '-0.02em' }}>记录今天的工作</strong>
             <p>一条动态，可能比一封邮件更快对齐上下文。</p>
             <button className="btn btn-primary btn-sm" onClick={() => setComposerOpen(true)}>开始编辑</button>
           </div>
 
           <div className="card">
             <span className="eyebrow">VISIBILITY</span>
-            <p style={{ fontSize: 11, color: 'var(--muted)', marginTop: 6, lineHeight: 1.7 }}>
+            <p style={{ fontSize: 13, color: 'var(--muted)', marginTop: 6, lineHeight: 1.7 }}>
               可见范围支持全员、本部门与仅自己；内容仅在组织内可见。
             </p>
           </div>
@@ -485,8 +549,8 @@ export default function Moments() {
         <div className="row" style={{ gap: 10 }}>
           <Avatar name={me.name} id={me.id} size={38} />
           <div>
-            <strong style={{ fontSize: 12 }}>{me.name}</strong>
-            <div className="mono" style={{ fontSize: 8, color: 'var(--muted)' }}>{me.title}</div>
+            <strong style={{ fontSize: 14 }}>{me.name}</strong>
+            <div className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>{me.title}</div>
           </div>
         </div>
         <Textarea
@@ -528,9 +592,34 @@ export default function Moments() {
           hidden
           onChange={(event) => pickImages(event.target.files)}
         />
-        <p className="mono" style={{ fontSize: 8, color: 'var(--faint)' }}>
+        <p className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>
           图片会存入企业云盘 / 朋友圈附件，单张不超过 12MB，最多 4 张。
         </p>
+      </Modal>
+
+      <Modal
+        open={Boolean(editMoment)}
+        onClose={() => { if (!editBusy) setEditMoment(null); }}
+        title="编辑动态"
+        subtitle="修改后将立即更新到朋友圈"
+        width={540}
+        footer={
+          <>
+            <Btn variant="quiet" disabled={editBusy} onClick={() => setEditMoment(null)}>取消</Btn>
+            <Btn variant="primary" disabled={editBusy} onClick={() => void saveEditMoment()}>
+              {editBusy ? '保存中…' : '保存修改'}
+            </Btn>
+          </>
+        }
+      >
+        <Textarea rows={6} maxLength={1000} value={editContent} onChange={(event) => setEditContent(event.target.value)} placeholder="编辑动态内容…" />
+        <Field label="可见范围">
+          <Select value={editVisibility} onChange={(event) => setEditVisibility(event.target.value)}>
+            <option>全员可见</option>
+            <option>{deptName}</option>
+            <option>仅自己</option>
+          </Select>
+        </Field>
       </Modal>
 
       {viewer ? (

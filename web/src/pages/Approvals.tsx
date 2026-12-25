@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowRight, Check, FileText, PenLine, Printer, Search, Stamp, X } from 'lucide-react';
 import { useApp } from '../store';
 import { api } from '../api';
+import ViewTracker from '../components/ViewTracker';
 import type { Approval } from '../types';
 import { Avatar, Btn, Empty, Field, Input, Modal, PageHead, Select, Tabs, Tag, Textarea } from '../components/UI';
 import { formatDateTime, formatMoney, relativeTime } from '../utils';
@@ -78,6 +79,46 @@ export default function Approvals() {
   const selected = data.approvals.find((a) => a.id === id) || currentList[0] || null;
   const currentStep = selected?.steps.find((s) => s.status === 'current' || s.status === 'pending');
   const canAct = Boolean(selected && currentStep && (currentStep.approverId === me.id || me.role === 'admin') && selected.status === 'pending');
+  const isAdminFinal = Boolean(selected && currentStep && me.role === 'admin' && currentStep.approverId !== me.id && selected.status === 'pending');
+  const canWithdraw = Boolean(selected && selected.applicantId === me.id && selected.status === 'pending');
+  const canResubmit = Boolean(selected && selected.applicantId === me.id && ['rejected', 'withdrawn'].includes(selected.status));
+
+  const withdrawApproval = () => {
+    if (!selected || actionBusy) return;
+    confirm({
+      title: '撤回这条审批？',
+      message: `将撤回「${selected.title}」，当前待处理节点会停止流转。撤回后可重新提交。`,
+      confirmText: '确认撤回',
+      danger: true,
+      onConfirm: async () => {
+        setActionBusy(true);
+        try {
+          await api.post(`/api/approvals/${selected.id}/withdraw`);
+          await refresh();
+          toast('审批已撤回', '可在“我发起”中重新提交', 'success');
+        } catch (error: any) {
+          toast('撤回失败', error.message, 'danger');
+          throw error;
+        } finally {
+          setActionBusy(false);
+        }
+      }
+    });
+  };
+
+  const resubmitApproval = async () => {
+    if (!selected || actionBusy) return;
+    setActionBusy(true);
+    try {
+      await api.post(`/api/approvals/${selected.id}/resubmit`);
+      await refresh();
+      toast('已重新提交审批', '流程已重新开始', 'success');
+    } catch (error: any) {
+      toast('重新提交失败', error.message, 'danger');
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
   const act = async (action: 'approve' | 'reject') => {
     if (!selected || actionBusy) return;
@@ -171,6 +212,7 @@ export default function Approvals() {
 
   return (
     <div className="page">
+      <ViewTracker type="approval" id={selected?.id} />
       <PageHead
         index="06 / APPROVAL"
         title="审批中心"
@@ -306,6 +348,11 @@ export default function Approvals() {
 
                   {canAct ? (
                     <div style={{ marginTop: 18 }}>
+                      {isAdminFinal ? (
+                        <p className="mono" style={{ fontSize: 11, color: 'var(--danger)', marginBottom: 8 }}>
+                          管理员终审 · 当前节点审批人为 {data.users.find((u) => u.id === currentStep?.approverId)?.name || '—'}，你将以管理员身份代为终审
+                        </p>
+                      ) : null}
                       <Field label="审批意见">
                         <Textarea
                           rows={3}
@@ -348,10 +395,22 @@ export default function Approvals() {
                       </div>
                     </div>
                   ) : (
-                    <div className="detail-actions">
-                      <span className="mono" style={{ fontSize: 9, color: 'var(--muted)' }}>
-                        当前节点：{currentStep ? `${currentStep.name} · ${data.users.find((u) => u.id === currentStep.approverId)?.name}` : '流程已结束'}
+                    <div className="detail-actions" style={{ flexWrap: 'wrap' }}>
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>
+                        当前节点：{currentStep ? `${currentStep.name} · ${data.users.find((u) => u.id === currentStep.approverId)?.name}` : selected.status === 'rejected' ? '已驳回' : selected.status === 'withdrawn' ? '已撤回' : '流程已结束'}
                       </span>
+                      {selected.status === 'pending' && currentStep ? <Tag tone="acid">处理中</Tag> : null}
+                      {isAdminFinal ? <Tag tone="danger">管理员终审</Tag> : null}
+                      {canWithdraw ? (
+                        <Btn size="sm" variant="quiet" disabled={actionBusy} onClick={withdrawApproval}>
+                          撤回审批
+                        </Btn>
+                      ) : null}
+                      {canResubmit ? (
+                        <Btn size="sm" variant="primary" disabled={actionBusy} onClick={() => void resubmitApproval()}>
+                          {actionBusy ? '提交中…' : '重新提交'}
+                        </Btn>
+                      ) : null}
                     </div>
                   )}
                 </div>
@@ -381,7 +440,10 @@ export default function Approvals() {
                       >
                         <span className="tl-dot" />
                         <div className="tl-copy">
-                          <strong>{step.name}</strong>
+                          <strong>
+                            {step.name}
+                            {step.status === 'current' || step.status === 'pending' ? <em className="tl-processing">处理中</em> : null}
+                          </strong>
                           <span>
                             {data.users.find((u) => u.id === step.approverId)?.name}
                             {step.time ? ` · ${formatDateTime(step.time)}` : step.status === 'waiting' ? ' · 等待中' : ''}

@@ -2,7 +2,8 @@ import { api, ApiError, getToken } from './api';
 import type { DriveItem } from './types';
 import { formatSize } from './utils';
 
-export const MAX_UPLOAD_SIZE = 15 * 1024 ** 3;
+// 云盘单文件不再限制大小：分片直传对象存储（受账号容量与单对象分片数上限约束）。
+export const MAX_UPLOAD_SIZE = Number.MAX_SAFE_INTEGER;
 const DEFAULT_CHUNK_SIZE = 4 * 1024 * 1024;
 
 export type UploadSource = 'drive' | 'message';
@@ -197,7 +198,7 @@ export async function cancelUpload(session?: UploadSession | null) {
 export async function uploadFile(file: File, options: UploadOptions = {}): Promise<DriveItem> {
   if (!file.size) throw new UploadError('文件为空，请选择有效文件', 400);
   if (file.size > MAX_UPLOAD_SIZE) {
-    throw new UploadError('单个文件不能超过 15 GiB；实际上传还受服务器磁盘和网关限制', 413, 'FILE_TOO_LARGE');
+    throw new UploadError('文件大小超出可上传范围', 413, 'FILE_TOO_LARGE');
   }
 
   const source = options.source || 'drive';

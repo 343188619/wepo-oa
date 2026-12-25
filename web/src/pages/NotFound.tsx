@@ -6,7 +6,7 @@ export default function NotFound() {
   return (
     <div className="page" style={{ display: 'grid', placeItems: 'center', minHeight: '70vh' }}>
       <div style={{ textAlign: 'center', display: 'grid', gap: 16, justifyItems: 'center' }}>
-        <span className="mono" style={{ fontSize: 10, letterSpacing: '0.22em', color: 'var(--muted)' }}>ERROR / 404</span>
+        <span className="mono" style={{ fontSize: 12, letterSpacing: '0.22em', color: 'var(--muted)' }}>ERROR / 404</span>
         <h1 style={{ fontSize: 'clamp(64px, 12vw, 150px)', fontWeight: 900, letterSpacing: '-0.06em', lineHeight: 0.85 }}>
           404
         </h1>

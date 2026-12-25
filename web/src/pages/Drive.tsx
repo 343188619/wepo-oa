@@ -2,14 +2,17 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ChevronRight,
   Download,
+  Eye,
   FileUp,
   Folder,
   FolderPlus,
   HardDrive,
   Home,
+  Link2,
   MoreHorizontal,
   Pencil,
   Search,
+  Send,
   Trash2,
   Upload
 } from 'lucide-react';
@@ -17,7 +20,9 @@ import { useApp } from '../store';
 import { api, withFileToken } from '../api';
 import { MAX_UPLOAD_SIZE, UploadError, cancelUpload, uploadFile } from '../upload';
 import type { UploadSession, UploadTask } from '../upload';
-import { Btn, Empty, Field, Input, Modal, PageHead, SectionLabel, Tabs, Tag, UploadProgressPanel } from '../components/UI';
+import type { Conversation, DriveItem } from '../types';
+import { Avatar, Btn, Empty, Field, Input, Modal, PageHead, SectionLabel, Tabs, Tag, UploadProgressPanel } from '../components/UI';
+import { displayName, groupLabel } from '../utils';
 import { formatDate, formatSize } from '../utils';
 
 export default function Drive() {
@@ -33,6 +38,12 @@ export default function Drive() {
   const [dragging, setDragging] = useState(false);
   const [mobileTab, setMobileTab] = useState<'files' | 'storage'>('files');
   const [uploadTasks, setUploadTasks] = useState<UploadTask[]>([]);
+  const [previewItem, setPreviewItem] = useState<DriveItem | null>(null);
+  const [previewText, setPreviewText] = useState('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [shareItem, setShareItem] = useState<DriveItem | null>(null);
+  const [shareQuery, setShareQuery] = useState('');
+  const [shareBusy, setShareBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const uploadControlsRef = useRef(new Map<string, {
     file: File;
@@ -86,8 +97,8 @@ export default function Drive() {
     .filter((item) => (keyword ? item.name.toLowerCase().includes(keyword) : item.parentId === parentId))
     .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name, 'zh-CN') : a.type === 'folder' ? -1 : 1));
 
-  const used = data.drive.filter((f) => f.type === 'file').reduce((sum, f) => sum + f.size, 0);
-  const total = 20 * 1024 * 1024 * 1024;
+  const used = me.storageUsed ?? data.drive.filter((f) => f.type === 'file').reduce((sum, f) => sum + f.size, 0);
+  const total = me.storageQuota && me.storageQuota > 0 ? me.storageQuota : 20 * 1024 * 1024 * 1024;
 
   const scheduleDriveRefresh = () => {
     if (refreshTimerRef.current) window.clearTimeout(refreshTimerRef.current);
@@ -135,7 +146,7 @@ export default function Drive() {
   const uploadFiles = (files: FileList | File[]) => {
     for (const file of Array.from(files)) {
       if (file.size > MAX_UPLOAD_SIZE) {
-        toast('文件过大', `${file.name} 超过 15 GiB；实际上传还受服务器磁盘和网关限制`, 'danger');
+        toast('文件过大', `${file.name} 超出可上传范围`, 'danger');
         continue;
       }
       if (!file.size) {
@@ -211,6 +222,80 @@ export default function Drive() {
     }
   };
 
+  const fileKind = (item: DriveItem) => {
+    const ext = String(item.ext || item.name.split('.').pop() || '').toLowerCase();
+    const mime = String(item.mime || '').toLowerCase();
+    if (mime.startsWith('image/') || /^(jpg|jpeg|png|gif|webp|bmp|svg)$/.test(ext)) return 'image';
+    if (mime.startsWith('video/') || /^(mp4|webm|mov)$/.test(ext)) return 'video';
+    if (mime.startsWith('audio/') || /^(mp3|wav|m4a|aac|ogg|flac)$/.test(ext)) return 'audio';
+    if (mime === 'application/pdf' || ext === 'pdf') return 'pdf';
+    if (mime.startsWith('text/') || /^(txt|md|json|csv|log|xml|yml|yaml|ini)$/.test(ext)) return 'text';
+    return 'other';
+  };
+
+  const openPreview = async (item: DriveItem) => {
+    if (item.type !== 'file') return;
+    setPreviewItem(item);
+    setPreviewText('');
+    if (fileKind(item) === 'text') {
+      setPreviewLoading(true);
+      try {
+        const response = await fetch(withFileToken(`/api/files/${item.id}`));
+        if (!response.ok) throw new Error('读取失败');
+        const text = await response.text();
+        setPreviewText(text.slice(0, 200000));
+      } catch (error: any) {
+        setPreviewText(`无法读取文本内容：${error.message || '未知错误'}`);
+      } finally {
+        setPreviewLoading(false);
+      }
+    }
+  };
+
+  const shareToChat = async (conv: Conversation) => {
+    if (!shareItem || shareBusy) return;
+    setShareBusy(true);
+    try {
+      const kind = fileKind(shareItem);
+      const type = kind === 'image' ? 'image' : kind === 'video' ? 'video' : 'file';
+      await api.post(`/api/conversations/${conv.id}/messages`, {
+        type,
+        content: '',
+        meta: {
+          name: shareItem.name,
+          size: shareItem.size,
+          ext: shareItem.ext || shareItem.name.split('.').pop(),
+          fileId: shareItem.id,
+          url: `/api/files/${shareItem.id}`
+        },
+        replyTo: null,
+        clientId: crypto.randomUUID()
+      });
+      toast('已分享到聊天', `${shareItem.name} → ${conv.name}`, 'success');
+      setShareItem(null);
+      setShareQuery('');
+    } catch (error: any) {
+      toast('分享失败', error.message, 'danger');
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const shareFile = async (item: { id: string; name: string }) => {
+    try {
+      const result = await api.post<{ url: string }>(`/api/drive/${item.id}/share`);
+      if (!result.url) throw new Error('未获取到下载直链');
+      try {
+        await navigator.clipboard.writeText(result.url);
+        toast('下载直链已复制', result.url, 'success');
+      } catch {
+        window.prompt('复制下载直链', result.url);
+      }
+    } catch (error: any) {
+      toast('生成直链失败', error.message || '请稍后重试', 'danger');
+    }
+  };
+
   const countIn = (folderId: string) => data.drive.filter((f) => f.parentId === folderId).length;
 
   return (
@@ -272,7 +357,7 @@ export default function Drive() {
           >
             <FileUp size={20} />
             <strong>拖拽文件到这里，或点击上传</strong>
-            <span>单文件上限 15 GiB · 分片上传、真实进度、失败可续传 · 实际容量与速度受服务器及网关限制</span>
+            <span>单文件不限大小 · 分片直传腾讯云对象存储、真实进度、失败可续传</span>
           </div>
 
           <UploadProgressPanel
@@ -295,7 +380,11 @@ export default function Drive() {
                   key={item.id}
                   className="file-card"
                   onClick={() => {
-                    if (item.type === 'folder') openFolder(item.id);
+                    if (item.type === 'folder') {
+                      openFolder(item.id);
+                    } else {
+                      void openPreview(item);
+                    }
                   }}
                   onDoubleClick={() => {
                     if (item.type === 'folder') openFolder(item.id);
@@ -320,9 +409,20 @@ export default function Drive() {
                       {menuId === item.id ? (
                         <div className="file-menu" onClick={(event) => event.stopPropagation()}>
                           {item.type === 'file' ? (
-                            <a href={withFileToken(`/api/drive/${item.id}/download`)} target="_blank" rel="noreferrer" onClick={() => setMenuId(null)}>
-                              <Download size={12} /> 下载
-                            </a>
+                            <>
+                              <button onClick={() => { setMenuId(null); void openPreview(item); }}>
+                                <Eye size={12} /> 在线预览
+                              </button>
+                              <button onClick={() => { setMenuId(null); setShareItem(item); setShareQuery(''); }}>
+                                <Send size={12} /> 分享到聊天
+                              </button>
+                              <a href={withFileToken(`/api/drive/${item.id}/download`)} target="_blank" rel="noreferrer" onClick={() => setMenuId(null)}>
+                                <Download size={12} /> 下载
+                              </a>
+                              <button onClick={() => { setMenuId(null); void shareFile(item); }}>
+                                <Link2 size={12} /> 分享下载直链
+                              </button>
+                            </>
                           ) : (
                             <button onClick={() => { setMenuId(null); openFolder(item.id); }}>
                               <Folder size={12} /> 打开
@@ -368,12 +468,12 @@ export default function Drive() {
           <div className="storage-card">
             <div className="row" style={{ gap: 8 }}>
               <HardDrive size={16} />
-              <strong style={{ fontSize: 12 }}>存储空间</strong>
+              <strong style={{ fontSize: 14 }}>存储空间</strong>
             </div>
             <div className="storage-bar"><i style={{ width: `${Math.max(2, (used / total) * 100)}%` }} /></div>
             <div className="between">
-              <span className="mono" style={{ fontSize: 8, color: 'var(--muted)' }}>{formatSize(used)} 已使用</span>
-              <span className="mono" style={{ fontSize: 8, color: 'var(--faint)' }}>20 GB</span>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>{formatSize(used)} 已使用</span>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>{formatSize(total)}</span>
             </div>
             <div className="side-stat"><span>文件数量</span><b>{data.drive.filter((f) => f.type === 'file').length}</b></div>
             <div className="side-stat"><span>文件夹</span><b>{data.drive.filter((f) => f.type === 'folder').length}</b></div>
@@ -382,7 +482,7 @@ export default function Drive() {
 
           <div className="card">
             <SectionLabel index="A">权限说明</SectionLabel>
-            <p className="muted" style={{ fontSize: 10.5, lineHeight: 1.8 }}>
+            <p className="muted" style={{ fontSize: 13, lineHeight: 1.8 }}>
               文件默认继承会话与组织权限；上传会校验类型、扩展名与大小。删除为永久删除，请谨慎操作。
             </p>
           </div>
@@ -468,9 +568,102 @@ export default function Drive() {
           </>
         }
       >
-        <p style={{ fontSize: 12, lineHeight: 1.7 }}>
+        <p style={{ fontSize: 14, lineHeight: 1.7 }}>
           删除为永久删除，无法恢复。若为文件夹，其下所有内容将一并删除。
         </p>
+      </Modal>
+
+      <Modal
+        open={Boolean(previewItem)}
+        onClose={() => { setPreviewItem(null); setPreviewText(''); }}
+        title={previewItem?.name || '文件预览'}
+        subtitle={previewItem ? `${formatSize(previewItem.size)} · ${formatDate(previewItem.createdAt)}` : ''}
+        width={860}
+        footer={
+          <>
+            {previewItem ? (
+              <Btn
+                variant="quiet"
+                icon={<Send size={13} />}
+                onClick={() => { setShareItem(previewItem); setShareQuery(''); setPreviewItem(null); }}
+              >
+                分享到聊天
+              </Btn>
+            ) : null}
+            {previewItem ? (
+              <Btn
+                variant="primary"
+                icon={<Download size={13} />}
+                onClick={() => window.open(withFileToken(`/api/drive/${previewItem.id}/download`), '_blank')}
+              >
+                下载
+              </Btn>
+            ) : null}
+          </>
+        }
+      >
+        {previewItem ? (
+          <div className="drive-preview">
+            {fileKind(previewItem) === 'image' ? (
+              <img src={withFileToken(`/api/files/${previewItem.id}`)} alt={previewItem.name} />
+            ) : fileKind(previewItem) === 'video' ? (
+              <video src={withFileToken(`/api/files/${previewItem.id}`)} controls autoPlay playsInline />
+            ) : fileKind(previewItem) === 'audio' ? (
+              <div className="drive-preview-audio">
+                <strong>{previewItem.name}</strong>
+                <audio src={withFileToken(`/api/files/${previewItem.id}`)} controls />
+              </div>
+            ) : fileKind(previewItem) === 'pdf' ? (
+              <iframe title={previewItem.name} src={withFileToken(`/api/files/${previewItem.id}`)} />
+            ) : fileKind(previewItem) === 'text' ? (
+              <pre className="drive-preview-text">{previewLoading ? '正在加载文本内容…' : previewText}</pre>
+            ) : (
+              <div className="drive-preview-fallback">
+                <span className="file-glyph">{(previewItem.ext || 'FILE').toUpperCase().slice(0, 4)}</span>
+                <strong>{previewItem.name}</strong>
+                <p>当前格式暂不支持在线预览，请下载后使用本地应用打开。</p>
+                <Btn variant="primary" icon={<Download size={13} />} onClick={() => window.open(withFileToken(`/api/drive/${previewItem.id}/download`), '_blank')}>
+                  下载文件
+                </Btn>
+              </div>
+            )}
+          </div>
+        ) : null}
+      </Modal>
+
+      <Modal
+        open={Boolean(shareItem)}
+        onClose={() => { setShareItem(null); setShareQuery(''); }}
+        title="分享到聊天"
+        subtitle={shareItem ? `选择会话发送「${shareItem.name}」` : ''}
+        width={460}
+      >
+        <div className="conv-search" style={{ marginBottom: 10 }}>
+          <Search size={13} />
+          <input value={shareQuery} onChange={(event) => setShareQuery(event.target.value)} placeholder="搜索会话" />
+        </div>
+        <div className="share-chat-list">
+          {data.conversations
+            .filter((conv) => !shareQuery.trim() || conv.name.includes(shareQuery.trim()))
+            .map((conv) => (
+              <button
+                key={conv.id}
+                type="button"
+                className="member-row"
+                style={{ width: '100%', border: 0, background: 'transparent', padding: '10px 12px', textAlign: 'left' }}
+                disabled={shareBusy}
+                onClick={() => void shareToChat(conv)}
+              >
+                <Avatar name={groupLabel(conv.name, conv.type)} id={conv.id} size={34} square={conv.type !== 'direct'} />
+                <div className="grow">
+                  <strong>{displayName(conv.name)}</strong>
+                  <span>{conv.type === 'direct' ? '单聊' : `${conv.memberCount} 人群聊`}</span>
+                </div>
+                <Send size={14} color="var(--muted)" />
+              </button>
+            ))}
+          {data.conversations.length === 0 ? <p className="muted pad">暂无可发送的会话</p> : null}
+        </div>
       </Modal>
     </div>
   );

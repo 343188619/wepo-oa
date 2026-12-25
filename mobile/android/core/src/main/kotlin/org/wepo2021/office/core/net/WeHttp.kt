@@ -35,12 +35,11 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 /**
- * 双后端 HTTP 通道。OA 与 GA 是两套 Token，这里分开两个入口，绝不混用。
+ * OA 后端 HTTP 通道。
  */
 class WeHttp(
     private val session: SessionStore,
     val oaBaseUrl: String = BuildConfig.OA_BASE,
-    val gaBaseUrl: String = BuildConfig.GA_BASE,
     private val appVersion: String = BuildConfig.APP_VERSION,
 ) {
     val client: OkHttpClient = OkHttpClient.Builder()
@@ -264,45 +263,7 @@ class WeHttp(
         }
     }
 
-    /** GA 接口：用加速 Token，并带 X-Wepo-* 头。 */
-    suspend fun ga(
-        method: String,
-        path: String,
-        accelToken: String,
-        query: Map<String, String?> = emptyMap(),
-        body: JsonElement? = null,
-    ): JsonElement = withContext(Dispatchers.IO) {
-        val url = buildUrl(gaBaseUrl, path, query)
-        val builder = Request.Builder().url(url)
-            .header("Authorization", "Bearer $accelToken")
-            .header("X-Wepo-Client", "android")
-            .header("X-Wepo-Version", appVersion)
-            .header("X-Device-Id", session.deviceId)
-            .header("Accept", "application/json")
-        val requestBody = body?.toString()?.toRequestBody(jsonMedia)
-        when (method.uppercase()) {
-            "GET" -> builder.get()
-            "DELETE" -> builder.delete()
-            "PATCH" -> builder.patch(requestBody ?: "{}".toRequestBody(jsonMedia))
-            "PUT" -> builder.put(requestBody ?: "{}".toRequestBody(jsonMedia))
-            else -> builder.post(requestBody ?: "{}".toRequestBody(jsonMedia))
-        }
-        execute(builder.build(), "ga")
-    }
-
-    /** 更新检查：GA 的 /api/app/version 是扁平对象，且不需要登录。 */
-    suspend fun publicJson(url: String): JsonElement = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url(url)
-            .header("Accept", "application/json")
-            .header("X-Wepo-Client", "android")
-            .header("X-Wepo-Version", appVersion)
-            .header("X-Device-Id", session.deviceId)
-            .get()
-            .build()
-        execute(request, "ga")
-    }
-
-    /** 公开 JSON（不套 GA 包装、不要求登录）：用于热更新远程配置的调试/备用源。 */
+    /** 公开 JSON（不要求登录）：用于热更新远程配置的调试/备用源。 */
     suspend fun publicJsonPlain(url: String): JsonElement = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(url)
             .header("Accept", "application/json")
@@ -327,30 +288,6 @@ class WeHttp(
             }
             if (raw.isBlank()) JsonObject(emptyMap())
             else runCatching { WeJson.parseToJsonElement(raw) }.getOrDefault(JsonObject(emptyMap()))
-        }
-    }
-
-    suspend fun publicText(url: String, accelToken: String? = null): String = withContext(Dispatchers.IO) {
-        val builder = Request.Builder().url(url).get()
-        if (accelToken != null) builder.header("Authorization", "Bearer $accelToken")
-        try {
-            client.newCall(builder.build()).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw ApiException(
-                        ApiErrors.map(
-                            response.code,
-                            message = response.body?.string()?.take(300),
-                        ),
-                    )
-                }
-                response.body?.string().orEmpty()
-            }
-        } catch (e: SocketTimeoutException) {
-            throw ApiException(ApiErrors.timeout)
-        } catch (e: UnknownHostException) {
-            throw ApiException(ApiErrors.network)
-        } catch (e: IOException) {
-            throw ApiException(ApiErrors.network)
         }
     }
 

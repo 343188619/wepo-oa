@@ -1,7 +1,6 @@
 package org.wepo2021.office.core
 
 import android.content.Context
-import org.wepo2021.office.core.api.GaApi
 import org.wepo2021.office.core.api.OaApi
 import org.wepo2021.office.core.auth.SessionStore
 import org.wepo2021.office.core.crypto.E2eIdentityStore
@@ -26,7 +25,6 @@ class AppContainer(context: Context) {
     val session = SessionStore(context)
     val http = WeHttp(session)
     val oa = OaApi(http)
-    val ga = GaApi(http)
     val settings = SettingsRepository(context)
     val blocks = BlockStore(context)
     val realtime = RealtimeClient(BuildConfig.OA_BASE)

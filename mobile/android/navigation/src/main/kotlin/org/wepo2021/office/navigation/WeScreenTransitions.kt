@@ -22,12 +22,11 @@ import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 
-/** 底部菜单栏顺序：消息 0 / 通讯录 1 / 工作台 2 / 加速 3 / 我的 4。 */
+/** 底部菜单栏顺序：消息 0 / 通讯录 1 / 工作台 2 / 我的 4。 */
 private fun tabIndexOf(dest: NavDestination): Int? = when {
     dest.hasRoute(MessagesRoute::class) -> 0
     dest.hasRoute(ContactsRoute::class) -> 1
     dest.hasRoute(WorkbenchRoute::class) -> 2
-    dest.hasRoute(AccelRoute::class) -> 3
     dest.hasRoute(MeRoute::class) -> 4
     else -> null
 }

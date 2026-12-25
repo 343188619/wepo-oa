@@ -12,9 +12,11 @@ import {
   Mic,
   MicOff,
   MonitorUp,
+  Pencil,
   PhoneOff,
   Search,
   Send,
+  Trash2,
   UserPlus,
   Users,
   Video,
@@ -23,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../store';
 import { api } from '../api';
+import ViewTracker from '../components/ViewTracker';
 import { useRtcRoom } from '../useRtcRoom';
 import type { Meeting } from '../types';
 import { Avatar, Btn, Empty, Field, Input, Modal, PageHead, Tag } from '../components/UI';
@@ -31,10 +34,20 @@ import { formatTime, toLocalInput } from '../utils';
 const meetingPasswordKey = (meetingId: string) => `wepo.meeting.pwd.${meetingId}`;
 
 export default function Meetings() {
-  const { data, me, refresh, toast } = useApp();
+  const { data, me, refresh, toast, confirm } = useApp();
   const { id } = useParams();
   const navigate = useNavigate();
   const [createOpen, setCreateOpen] = useState(false);
+  const [editMeeting, setEditMeeting] = useState<Meeting | null>(null);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editForm, setEditForm] = useState({
+    title: '',
+    start: '',
+    duration: '30',
+    participants: [] as string[],
+    visibility: 'public' as 'public' | 'private',
+    password: ''
+  });
   const [joinOpen, setJoinOpen] = useState(false);
   const [joinCode, setJoinCode] = useState('');
   const [query, setQuery] = useState('');
@@ -199,9 +212,68 @@ export default function Meetings() {
     }
   };
 
+  const openEditMeeting = (meeting: Meeting) => {
+    setEditMeeting(meeting);
+    setParticipantQuery('');
+    setEditForm({
+      title: meeting.title,
+      start: toLocalInput(new Date(meeting.start)),
+      duration: String(meeting.duration || 30),
+      participants: [...meeting.participants],
+      visibility: meeting.visibility === 'private' ? 'private' : 'public',
+      password: ''
+    });
+  };
+
+  const saveEditMeeting = async () => {
+    if (!editMeeting || editBusy) return;
+    if (!editForm.title.trim()) {
+      toast('请填写会议主题', undefined, 'danger');
+      return;
+    }
+    setEditBusy(true);
+    try {
+      await api.patch(`/api/meetings/${editMeeting.id}`, {
+        title: editForm.title.trim(),
+        start: new Date(editForm.start).toISOString(),
+        duration: Number(editForm.duration),
+        participants: editForm.participants,
+        visibility: editForm.visibility,
+        ...(editForm.password.trim() ? { password: editForm.password.trim() } : {})
+      });
+      setEditMeeting(null);
+      await refresh();
+      toast('会议已更新', editForm.title.trim(), 'success');
+    } catch (error: any) {
+      toast('更新失败', error.message, 'danger');
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  const removeMeeting = (meeting: Meeting) => {
+    confirm({
+      title: `删除会议「${meeting.title}」？`,
+      message: '删除后会议将从所有人列表中移除，房间号立即失效且无法恢复。',
+      confirmText: '确认删除',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api.del(`/api/meetings/${meeting.id}`);
+          await refresh();
+          toast('会议已删除', meeting.title, 'success');
+        } catch (error: any) {
+          toast('删除失败', error.message, 'danger');
+          throw error;
+        }
+      }
+    });
+  };
+
   const card = (meeting: Meeting) => {
     const host = data.users.find((u) => u.id === meeting.hostId);
     const participants = meeting.participants.map((uid) => data.users.find((u) => u.id === uid)).filter(Boolean);
+    const canManage = meeting.hostId === me.id || me.role === 'admin' || me.role === 'exec';
     return (
       <article key={meeting.id} className="meeting-card">
         <div className="between">
@@ -212,7 +284,7 @@ export default function Meetings() {
             {meeting.kind === 'call' ? <Tag>{meeting.mode === 'audio' ? '语音' : '视频'}</Tag> : null}
             {meeting.hasPassword ? <Tag><Lock size={9} /> 密码</Tag> : null}
           </div>
-          <span className="mono" style={{ fontSize: 8, color: 'var(--faint)' }}>{meeting.roomCode}</span>
+          <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>{meeting.roomCode}</span>
         </div>
         <h3>{meeting.title}</h3>
         <div className="meeting-meta">
@@ -225,7 +297,7 @@ export default function Meetings() {
               <Avatar key={user!.id} name={user!.name} id={user!.id} size={24} />
             ))}
           </div>
-          <span className="mono" style={{ fontSize: 8, color: 'var(--muted)' }}>{host?.name} 主持</span>
+          <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>{host?.name} 主持</span>
         </div>
         <div className="row" style={{ gap: 6 }}>
           <Btn
@@ -239,6 +311,12 @@ export default function Meetings() {
           <Btn size="sm" variant="quiet" onClick={() => { navigator.clipboard?.writeText(meeting.roomCode); toast('房间号已复制', meeting.roomCode, 'success'); }}>
             <Copy size={12} /> 复制房间号
           </Btn>
+          {canManage && meeting.status !== 'ended' && meeting.kind !== 'call' ? (
+            <>
+              <Btn size="sm" variant="quiet" icon={<Pencil size={12} />} onClick={() => openEditMeeting(meeting)}>编辑</Btn>
+              <Btn size="sm" variant="quiet" icon={<Trash2 size={12} />} onClick={() => removeMeeting(meeting)}>删除</Btn>
+            </>
+          ) : null}
         </div>
       </article>
     );
@@ -267,7 +345,7 @@ export default function Meetings() {
             placeholder="搜索会议标题、房间号或主持人"
           />
         </div>
-        <span className="mono" style={{ fontSize: 8, color: 'var(--faint)' }}>
+        <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>
           {upcoming.length + ended.length} MEETINGS
         </span>
       </div>
@@ -361,7 +439,7 @@ export default function Meetings() {
           </div>
           <div style={{ maxHeight: 220, overflow: 'auto', border: '1px solid var(--line)' }}>
             {participantCandidates.length === 0 ? (
-              <p className="muted" style={{ fontSize: 10.5, padding: 12 }}>没有匹配的成员</p>
+              <p className="muted" style={{ fontSize: 13, padding: 12 }}>没有匹配的成员</p>
             ) : null}
             {participantCandidates.map((user) => {
               const checked = form.participants.includes(user.id);
@@ -391,9 +469,86 @@ export default function Meetings() {
               );
             })}
           </div>
-          <p className="mono" style={{ fontSize: 8, color: 'var(--faint)', marginTop: 6 }}>
+          <p className="mono" style={{ fontSize: 11, color: 'var(--faint)', marginTop: 6 }}>
             已选择 {form.participants.length} 人
           </p>
+        </Field>
+      </Modal>
+
+      <Modal
+        open={Boolean(editMeeting)}
+        onClose={() => { if (!editBusy) setEditMeeting(null); }}
+        title="编辑会议"
+        subtitle={editMeeting ? `房间号 ${editMeeting.roomCode} · 修改后将通知参会人` : ''}
+        width={560}
+        footer={
+          <>
+            <Btn variant="quiet" disabled={editBusy} onClick={() => setEditMeeting(null)}>取消</Btn>
+            <Btn variant="primary" disabled={editBusy} onClick={() => void saveEditMeeting()}>
+              {editBusy ? '保存中…' : '保存修改'}
+            </Btn>
+          </>
+        }
+      >
+        <Field label="会议主题" required>
+          <Input value={editForm.title} onChange={(event) => setEditForm((prev) => ({ ...prev, title: event.target.value }))} />
+        </Field>
+        <div className="profile-edit">
+          <Field label="开始时间">
+            <Input type="datetime-local" value={editForm.start} onChange={(event) => setEditForm((prev) => ({ ...prev, start: event.target.value }))} />
+          </Field>
+          <Field label="时长（分钟）">
+            <Input type="number" value={editForm.duration} onChange={(event) => setEditForm((prev) => ({ ...prev, duration: event.target.value }))} />
+          </Field>
+        </div>
+        <Field label="会议密码" hint={editMeeting?.hasPassword ? '已有密码，留空保持不变' : '4-20 位，留空则无需密码'}>
+          <Input
+            type="password"
+            value={editForm.password}
+            maxLength={20}
+            onChange={(event) => setEditForm((prev) => ({ ...prev, password: event.target.value }))}
+            placeholder={editMeeting?.hasPassword ? '留空保持不变' : '可选'}
+          />
+        </Field>
+        <Field label="会议可见性">
+          <div className="row" style={{ gap: 8 }}>
+            <Btn size="sm" variant={editForm.visibility === 'public' ? 'primary' : 'quiet'} onClick={() => setEditForm((prev) => ({ ...prev, visibility: 'public' }))}>公开会议</Btn>
+            <Btn size="sm" variant={editForm.visibility === 'private' ? 'primary' : 'quiet'} onClick={() => setEditForm((prev) => ({ ...prev, visibility: 'private' }))}>非公开会议</Btn>
+          </div>
+        </Field>
+        <Field label="参会人" hint={`已选 ${editForm.participants.length} 人`}>
+          <div className="conv-search" style={{ marginBottom: 8 }}>
+            <Search size={12} />
+            <input value={participantQuery} onChange={(event) => setParticipantQuery(event.target.value)} placeholder="搜索姓名或职位后增删参会人" />
+          </div>
+          <div style={{ maxHeight: 210, overflow: 'auto', border: '1px solid var(--line)' }}>
+            {participantCandidates.map((user) => {
+              const checked = editForm.participants.includes(user.id);
+              const isHost = user.id === editMeeting?.hostId;
+              return (
+                <button
+                  key={user.id}
+                  type="button"
+                  className="member-row"
+                  disabled={isHost}
+                  style={{ width: '100%', border: 0, background: checked ? 'var(--paper-2)' : 'transparent', padding: '8px 10px', textAlign: 'left' }}
+                  onClick={() => setEditForm((prev) => ({
+                    ...prev,
+                    participants: checked ? prev.participants.filter((uid) => uid !== user.id) : [...prev.participants, user.id]
+                  }))}
+                >
+                  <Avatar name={user.name} id={user.id} size={26} online={user.online} />
+                  <div className="grow">
+                    <strong>{user.name}{isHost ? ' · 主持人' : ''}</strong>
+                    <span>{user.title}</span>
+                  </div>
+                  <span className={`todo-check${checked ? ' done' : ''}`} style={{ display: 'grid' }}>
+                    {checked ? <X size={9} /> : null}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </Field>
       </Modal>
 
@@ -419,7 +574,7 @@ export default function Meetings() {
             placeholder="例如：WEPO-4302"
           />
         </Field>
-        <p className="muted" style={{ fontSize: 11, lineHeight: 1.7 }}>
+        <p className="muted" style={{ fontSize: 13, lineHeight: 1.7 }}>
           只要会议尚未结束，输入房间号即可加入。加入后会出现在参会人列表中，并自动接收会议通知。
         </p>
       </Modal>
@@ -807,10 +962,11 @@ function MeetingRoom({ meeting, password }: { meeting: Meeting; password?: strin
 
   return (
     <div className="room">
+      <ViewTracker type="meeting" id={meeting.id} />
       <div className="room-main">
         <div className="room-top">
           <div className="row" style={{ gap: 10 }}>
-            <span className="rail-mark" style={{ width: 26, height: 26, fontSize: 13 }}>W</span>
+            <span className="rail-mark" style={{ width: 26, height: 26, fontSize: 15 }}>W</span>
             <strong>{meeting.title}</strong>
             <Tag tone="acid">{meeting.status === 'ended' ? 'ENDED' : 'LIVE'}</Tag>
           </div>
@@ -892,10 +1048,10 @@ function MeetingRoom({ meeting, password }: { meeting: Meeting; password?: strin
       <aside className="room-side">
         <div className="room-side-head">
           <div>
-            <span className="mono" style={{ fontSize: 8, letterSpacing: '0.14em', color: 'rgba(242,240,234,.5)' }}>MEETING</span>
+            <span className="mono" style={{ fontSize: 11, letterSpacing: '0.14em', color: 'rgba(242,240,234,.5)' }}>MEETING</span>
             <strong>{meeting.status === 'ended' ? '会议已结束' : '会议进行中'}</strong>
           </div>
-          <span className="mono" style={{ fontSize: 8, color: 'var(--acid)' }}>{formatElapsed}</span>
+          <span className="mono" style={{ fontSize: 11, color: 'var(--acid)' }}>{formatElapsed}</span>
         </div>
 
         <div className="room-side-tabs">
@@ -915,10 +1071,10 @@ function MeetingRoom({ meeting, password }: { meeting: Meeting; password?: strin
             <div className="row" style={{ gap: 9 }}>
               <Avatar name={me?.name || '我'} id={me?.id} size={28} />
               <div className="grow">
-                <strong style={{ fontSize: 10 }}>
+                <strong style={{ fontSize: 12 }}>
                   {me?.name}（我 · {meeting.hostId === me?.id ? '主持人' : '参会人'}）
                 </strong>
-                <div className="mono" style={{ fontSize: 8, color: 'rgba(242,240,234,.45)' }}>{me?.title}</div>
+                <div className="mono" style={{ fontSize: 11, color: 'rgba(242,240,234,.45)' }}>{me?.title}</div>
               </div>
               <Mic size={11} color={micOn ? 'var(--acid)' : 'rgba(242,240,234,.45)'} />
             </div>
@@ -928,8 +1084,8 @@ function MeetingRoom({ meeting, password }: { meeting: Meeting; password?: strin
                 <div key={userId} className="row" style={{ gap: 9 }}>
                   <Avatar name={user?.name || '成员'} id={userId} size={28} />
                   <div className="grow">
-                    <strong style={{ fontSize: 10 }}>{user?.name || '成员'}</strong>
-                    <div className="mono" style={{ fontSize: 8, color: 'rgba(242,240,234,.45)' }}>
+                    <strong style={{ fontSize: 12 }}>{user?.name || '成员'}</strong>
+                    <div className="mono" style={{ fontSize: 11, color: 'rgba(242,240,234,.45)' }}>
                       {states[userId] === 'connected' ? '已连接' : '连接中'}
                     </div>
                   </div>
@@ -941,8 +1097,8 @@ function MeetingRoom({ meeting, password }: { meeting: Meeting; password?: strin
               <div key={user!.id} className="row" style={{ gap: 9, opacity: 0.55 }}>
                 <Avatar name={user!.name} id={user!.id} size={28} />
                 <div className="grow">
-                  <strong style={{ fontSize: 10 }}>{user!.name}</strong>
-                  <div className="mono" style={{ fontSize: 8, color: 'rgba(242,240,234,.45)' }}>未加入</div>
+                  <strong style={{ fontSize: 12 }}>{user!.name}</strong>
+                  <div className="mono" style={{ fontSize: 11, color: 'rgba(242,240,234,.45)' }}>未加入</div>
                 </div>
               </div>
             ))}
@@ -970,7 +1126,7 @@ function MeetingRoom({ meeting, password }: { meeting: Meeting; password?: strin
                             user.name.includes(inviteQuery.trim()) ||
                             user.title.includes(inviteQuery.trim()))
                       ).length === 0 ? (
-                        <span className="mono" style={{ fontSize: 8, color: 'rgba(242,240,234,.45)' }}>没有可邀请的成员</span>
+                        <span className="mono" style={{ fontSize: 11, color: 'rgba(242,240,234,.45)' }}>没有可邀请的成员</span>
                       ) : null}
                       {(data?.users || [])
                         .filter(
@@ -985,8 +1141,8 @@ function MeetingRoom({ meeting, password }: { meeting: Meeting; password?: strin
                           <div key={user.id} className="row" style={{ gap: 9 }}>
                             <Avatar name={user.name} id={user.id} size={26} />
                             <div className="grow">
-                              <strong style={{ fontSize: 10 }}>{user.name}</strong>
-                              <div className="mono" style={{ fontSize: 8, color: 'rgba(242,240,234,.45)' }}>{user.title}</div>
+                              <strong style={{ fontSize: 12 }}>{user.name}</strong>
+                              <div className="mono" style={{ fontSize: 11, color: 'rgba(242,240,234,.45)' }}>{user.title}</div>
                             </div>
                             <Btn size="sm" variant="quiet" onClick={() => inviteUser(user.id)}>邀请</Btn>
                           </div>
@@ -1005,7 +1161,7 @@ function MeetingRoom({ meeting, password }: { meeting: Meeting; password?: strin
         ) : tab === 'chat' ? (
           <>
             <div className="room-side-body">
-              {chat.length === 0 ? <span className="mono" style={{ fontSize: 8, color: 'rgba(242,240,234,.45)' }}>还没有消息</span> : null}
+              {chat.length === 0 ? <span className="mono" style={{ fontSize: 11, color: 'rgba(242,240,234,.45)' }}>还没有消息</span> : null}
               {chat.map((item) => (
                 <div key={item.id} className="room-msg">
                   <strong>{item.name} · {new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false })}</strong>
@@ -1055,7 +1211,7 @@ function MeetingRoom({ meeting, password }: { meeting: Meeting; password?: strin
                 border: '1px solid rgba(242,240,234,.18)',
                 color: '#f2f0ea',
                 padding: 10,
-                fontSize: 11,
+                fontSize: 13,
                 lineHeight: 1.8,
                 resize: 'vertical',
                 outline: 'none'
@@ -1083,7 +1239,7 @@ function MeetingRoom({ meeting, password }: { meeting: Meeting; password?: strin
               >
                 {notesSaving ? '保存中…' : '保存纪要'}
               </Btn>
-              <span className="mono" style={{ fontSize: 8, color: 'rgba(242,240,234,.45)' }}>
+              <span className="mono" style={{ fontSize: 11, color: 'rgba(242,240,234,.45)' }}>
                 草稿自动保存在本机
               </span>
             </div>

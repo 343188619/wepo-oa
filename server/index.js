@@ -5,16 +5,41 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, randomBytes, scryptSync, timingSafeEqual, createHash, createHmac } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { inflateSync } from 'node:zlib';
 import { WebSocketServer } from 'ws';
 import { store } from './store.js';
 import { cosStorage } from './cos.js';
+import { previewLink, fetchLinkImage, extractFirstUrl } from './linkPreview.js';
+import assistantSiteKnowledge from './assistantKnowledge.js';
 import {
   installSimulation,
   simulationOnMessage,
+  simulationOnFriendRequest,
   simulationStatus,
   simulationTrigger
 } from './simulation/runtime.js';
+
+// 稳定性兜底：未处理的 Promise 拒绝只记录日志（不使进程退出）；未捕获异常记录后快速退出并由 systemd 秒级拉起。
+process.on('unhandledRejection', (reason) => {
+  try {
+    console.error(JSON.stringify({
+      level: 'error',
+      msg: 'unhandledRejection',
+      error: String(reason?.stack || reason || 'unknown').slice(0, 1000)
+    }));
+  } catch { /* ignore */ }
+});
+process.on('uncaughtException', (error) => {
+  try {
+    console.error(JSON.stringify({
+      level: 'error',
+      msg: 'uncaughtException',
+      error: String(error?.stack || error || 'unknown').slice(0, 1500)
+    }));
+  } catch { /* ignore */ }
+  setTimeout(() => process.exit(1), 100);
+});
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -35,6 +60,59 @@ let simulationRuntime = null;
 if (!Array.isArray(data.registerLinks)) data.registerLinks = [];if (!Array.isArray(data.friendships)) data.friendships = [];
 if (!Array.isArray(data.friendRequests)) data.friendRequests = [];
 if (!Array.isArray(data.uploadSessions)) data.uploadSessions = [];
+if (!Array.isArray(data.viewLogs)) data.viewLogs = [];
+// 端到端加密密钥目录：keys 为兼容旧版的“用户主公钥”，deviceKeys 为多设备密钥目录，keyHistory 为历史公钥（用于解密旧消息）。
+if (!data.keys || typeof data.keys !== 'object' || Array.isArray(data.keys)) data.keys = {};
+if (!data.deviceKeys || typeof data.deviceKeys !== 'object' || Array.isArray(data.deviceKeys)) data.deviceKeys = {};
+if (!data.keyHistory || typeof data.keyHistory !== 'object' || Array.isArray(data.keyHistory)) data.keyHistory = {};
+// 端到端加密身份备份：仅保存用登录密码派生密钥加密后的密文，服务端无法解密。
+if (!data.e2eBackups || typeof data.e2eBackups !== 'object' || Array.isArray(data.e2eBackups)) data.e2eBackups = {};
+// 云盘文件分享直链：token -> { fileId, createdBy, createdAt }。
+if (!data.driveShares || typeof data.driveShares !== 'object' || Array.isArray(data.driveShares)) data.driveShares = {};
+// 全局热更新配置（开屏、弹窗、横幅、节假日装饰、聊天背景、悬浮挂件、动态入口、开关与文案），默认不开启任何运营位。
+if (!data.hotConfig || typeof data.hotConfig !== 'object' || Array.isArray(data.hotConfig)) {
+  data.hotConfig = {
+    enabled: true,
+    version: 0,
+    updatedAt: null,
+    splash: null,
+    popups: [],
+    banners: [],
+    festival: null,
+    chatBackground: null,
+    floating: [],
+    entries: [],
+    flags: {},
+    texts: {}
+  };
+}
+if (!Array.isArray(data.hotEvents)) data.hotEvents = [];
+// 远程定位：管理员发起的定位请求历史与成员最近一次上报位置（仅在管理员发起后才上传）。
+if (!Array.isArray(data.locationRequests)) data.locationRequests = [];
+if (!data.aiQuickPrompts || typeof data.aiQuickPrompts !== 'object' || Array.isArray(data.aiQuickPrompts)) data.aiQuickPrompts = {};
+// AI 助手条款同意与个人数据授权记录：userId -> { version, agreedAt }，未同意前禁止使用 AI 助手。
+if (!data.aiConsents || typeof data.aiConsents !== 'object' || Array.isArray(data.aiConsents)) data.aiConsents = {};
+const AI_CONSENT_VERSION = 2;
+const AI_CONSENT_TERMS = [
+  '欢迎使用「维科 AI」智能助手。维科办公是维科生态协会（WEPO，官网 wepo2021.org）的官方办公协作客户端。首次使用前，请仔细阅读并同意以下服务条款与数据授权：',
+  '一、服务内容：维科 AI 可依据你的指令提供信息查询、消息总结、提醒、起草与代办服务，包括但不限于聊天消息、通讯录、审批、考勤、待办、日程、云盘与公文、公告等办公场景。',
+  '二、数据授权：你同意并授权维科 AI 访问、读取、分析你在「维科办公」中的个人数据及相关办公数据，用于为你提供个性化回答、快捷指令、主动关心与代办服务。',
+  '三、权限范围：AI 助手仅在你本人的账号权限范围内操作；发送消息、处理审批、添加好友、远程定位等操作以你的明确指令为准，管理员专属能力仅对管理员开放。',
+  '四、数据安全：你的数据仅用于向你提供 AI 助手服务，不用于与服务无关的用途；端到端加密会话仍保持加密保护。',
+  '五、使用限制：如你不同意本条款或不同意授权个人数据，将无法继续使用 AI 助手功能；你可以随时停止使用 AI 助手。'
+];
+function hasAiConsent(userId) {
+  const record = data.aiConsents?.[userId];
+  return Boolean(record && Number(record.version) === AI_CONSENT_VERSION && record.agreedAt);
+}
+if (!data.locations || typeof data.locations !== 'object' || Array.isArray(data.locations)) data.locations = {};
+for (const [uid, jwk] of Object.entries(data.keys)) {
+  if (!jwk || typeof jwk !== 'object') continue;
+  const hist = Array.isArray(data.keyHistory[uid]) ? data.keyHistory[uid] : [];
+  if (!hist.some((item) => item && item.x === jwk.x && item.y === jwk.y && item.crv === jwk.crv)) {
+    data.keyHistory[uid] = [...hist, { kty: jwk.kty || 'EC', crv: jwk.crv, x: jwk.x, y: jwk.y, ext: true }].slice(-24);
+  }
+}
 
 const SMS_API_ID = String(process.env.SMS_API_ID || '10009984');
 const SMS_API_KEY = String(process.env.SMS_API_KEY || 'efd5efe97ec2b38973693fd290e5f503');
@@ -153,25 +231,119 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: '24mb' }));
 const simAssetDir = path.join(store.uploadDir, 'sim-assets');
 fs.mkdirSync(simAssetDir, { recursive: true });
-app.use(
-  '/sim-assets',
-  express.static(simAssetDir, {
-    maxAge: '30d',
-    immutable: true,
-    fallthrough: true,
-    setHeaders: (res) => {
-      res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
-      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+// 头像/封面本地缓存：COS 图片首次回源后落盘缓存，后续请求本地直出（毫秒级响应，避免每次回源 0.5~2 秒）。
+const profileCacheDir = path.join(store.dataDir, 'profile-image-cache');
+fs.mkdirSync(profileCacheDir, { recursive: true });
+const profileCacheInflight = new Map();
+async function serveCosImageCached(cos, cosKey, req, res, headers = {}) {
+  const keyHash = createHash('sha256').update(cosKey).digest('hex');
+  const cacheFile = path.join(profileCacheDir, keyHash);
+  let buffer = null;
+  try {
+    if (fs.existsSync(cacheFile)) buffer = fs.readFileSync(cacheFile);
+  } catch { buffer = null; }
+  if (!buffer || !buffer.length) {
+    let pending = profileCacheInflight.get(keyHash);
+    if (!pending) {
+      pending = cos.getBuffer(cosKey).then((buf) => {
+        if (buf && buf.length) {
+          const tmp = `${cacheFile}.${randomUUID().slice(0, 8)}.tmp`;
+          try {
+            fs.writeFileSync(tmp, buf);
+            fs.renameSync(tmp, cacheFile);
+          } catch {
+            try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+          }
+        }
+        return buf;
+      }).finally(() => profileCacheInflight.delete(keyHash));
+      profileCacheInflight.set(keyHash, pending);
     }
-  })
-);
-app.use('/api', (_req, res, next) => {
+    buffer = await pending;
+  }
+  if (!buffer || !buffer.length) {
+    const error = new Error('empty image');
+    error.status = 404;
+    throw error;
+  }
+  for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (req.method === 'HEAD') return res.end();
+  return res.send(buffer);
+}
+// 演示头像/封面：源文件统一存放在腾讯云 COS（wepo/sim-assets/**），进程内做小容量缓存；
+// COS 不可用时回退本地 uploads/sim-assets，保证离线/开源部署也能正常工作。
+const simAssetCache = new Map();
+const SIM_ASSET_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+let simAssetCacheBytes = 0;
+function simAssetContentType(rel) {
+  const ext = path.extname(rel).toLowerCase();
+  return {
+    '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
+    '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml'
+  }[ext] || 'application/octet-stream';
+}
+app.get('/sim-assets/*', async (req, res) => {
+  let rel = '';
+  try {
+    rel = decodeURIComponent(String(req.params[0] || '')).replace(/\\/g, '/');
+  } catch { return res.status(404).end(); }
+  if (!rel || rel.includes('..') || path.isAbsolute(rel)) return res.status(404).end();
+  const ctype = simAssetContentType(rel);
+  const corsHeaders = {
+    'Cache-Control': 'public, max-age=2592000, immutable',
+    'Cross-Origin-Resource-Policy': 'cross-origin'
+  };
+  const cos = cosStorage();
+  if (cos.enabled()) {
+    const key = `${cos.prefix}/sim-assets/${rel}`;
+    const hit = simAssetCache.get(key);
+    if (hit) {
+      res.set({ ...corsHeaders, 'Content-Type': hit.mime });
+      return res.send(hit.buf);
+    }
+    try {
+      const buf = await cos.getBuffer(key);
+      if (buf && buf.length) {
+        if (simAssetCacheBytes + buf.length <= SIM_ASSET_CACHE_MAX_BYTES) {
+          simAssetCache.set(key, { buf, mime: ctype });
+          simAssetCacheBytes += buf.length;
+        }
+        res.set({ ...corsHeaders, 'Content-Type': ctype });
+        return res.send(buf);
+      }
+    } catch {
+      // 回退本地静态目录
+    }
+  }
+  const localFile = path.join(simAssetDir, rel);
+  if (localFile.startsWith(simAssetDir + path.sep) && fs.existsSync(localFile) && fs.statSync(localFile).isFile()) {
+    res.set(corsHeaders);
+    return res.sendFile(localFile);
+  }
+  return res.status(404).end();
+});
+// 全局 API 防洪限流 + 禁用缓存：正常客户端远低于阈值，异常高频请求会被快速拒绝，保护主线程响应速度。
+app.use('/api', (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
+  if (req.path === '/health' || req.path === '/app/version' || req.path === '/app/config') return next();
+  const ip = clientIp(req);
+  const token = tokenOf(req);
+  const key = token ? `api-user:${token}` : `api-ip:${ip}`;
+  if (!rateLimit(key, 600, 60 * 1000)) {
+    return res.status(429).json({ error: '请求过于频繁，请稍后再试' });
+  }
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !rateLimit(`api-write:${token || ip}`, 240, 60 * 1000)) {
+    return res.status(429).json({ error: '操作过于频繁，请稍后再试' });
+  }
   next();
 });
 
 const sockets = new Map();
 const socketTokens = new WeakMap();
+/** userId → 延迟下线计时器：短暂断线/重连不立刻广播离线，避免在线状态抖动。 */
+const presenceOfflineTimers = new Map();
 const rtcRooms = new Map();
 const buckets = new Map();
 
@@ -245,8 +417,19 @@ const clientIp = (req) =>
     .split(',')[0]
     .trim();
 
+let lastBucketSweepAt = 0;
 function rateLimit(key, limit, windowMs) {
   const now = Date.now();
+  // 定期清理过期桶，防止攻击者使用大量伪造 IP/用户名把限流表撑爆内存。
+  if (now - lastBucketSweepAt > 60_000) {
+    lastBucketSweepAt = now;
+    if (buckets.size > 2000) {
+      for (const [k, v] of buckets) {
+        if (!v || v.resetAt <= now) buckets.delete(k);
+      }
+    }
+    if (buckets.size > 50000) buckets.clear();
+  }
   const entry = buckets.get(key) || { count: 0, resetAt: now + windowMs };
   if (now > entry.resetAt) {
     entry.count = 0;
@@ -255,6 +438,28 @@ function rateLimit(key, limit, windowMs) {
   entry.count += 1;
   buckets.set(key, entry);
   return entry.count <= limit;
+}
+
+// 登录失败锁定：按用户名维度统计，防御分布式 IP 轮换爆破同一账号（成功登录后清零）。
+const loginFailures = new Map();
+const LOGIN_FAIL_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_MAX_FAILS = 10;
+const LOGIN_LOCK_MS = 10 * 60 * 1000;
+function loginFailureRecord(username) {
+  const key = String(username || '').trim().toLowerCase();
+  if (!key) return null;
+  const now = Date.now();
+  let rec = loginFailures.get(key);
+  if (!rec || (now > rec.resetAt && now > (rec.lockedUntil || 0))) {
+    rec = { count: 0, resetAt: now + LOGIN_FAIL_WINDOW_MS, lockedUntil: 0 };
+    loginFailures.set(key, rec);
+  }
+  if (loginFailures.size > 5000) {
+    for (const [k, v] of loginFailures) {
+      if (v.lockedUntil <= now && v.resetAt <= now) loginFailures.delete(k);
+    }
+  }
+  return rec;
 }
 
 const hashPassword = (password) => {
@@ -270,7 +475,7 @@ const verifyPassword = (user, password) => {
     const expected = Buffer.from(hash, 'hex');
     return candidate.length === expected.length && timingSafeEqual(candidate, expected);
   }
-  return user.password === password;
+  return false;
 };
 
 (function migratePasswords() {
@@ -482,7 +687,7 @@ function isVerifiedUser(user) {
 
 const publicUser = (user, viewer) => {
   if (!user) return null;
-  const { password, passwordHash, historyClearedAt, readCursors, freezeReason, frozenAt, frozenUntil, freezeDept, ...rest } = user;
+  const { password, passwordHash, historyClearedAt, readCursors, freezeReason, frozenAt, frozenUntil, freezeDept, shadowDisabled, ...rest } = user;
   const isSelf = viewer?.id === user.id;
   const canSeePhone = isSelf || viewer?.role === 'admin' || user.settings?.phoneVisible;
   const canSeePresence = isSelf || user.settings?.onlineStatus !== false;
@@ -528,10 +733,9 @@ async function sendProfileImage(req, res, userId, kind) {
   const cos = cosStorage();
   if (cos.enabled() && cosKey) {
     try {
-      await cos.streamToResponse(cosKey, req, res, {
+      await serveCosImageCached(cos, cosKey, req, res, {
         'content-type': mime,
-        'cache-control': 'private, max-age=300',
-        'x-content-type-options': 'nosniff'
+        'cache-control': 'private, max-age=86400'
       });
       return;
     } catch (error) {
@@ -556,7 +760,7 @@ async function sendProfileImage(req, res, userId, kind) {
   if (!match) return res.status(404).json({ error: '图片不存在' });
   const buffer = Buffer.from(match[2].replace(/\s/g, ''), 'base64');
   res.setHeader('Content-Type', `image/${match[1]}`);
-  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.setHeader('Cache-Control', 'private, max-age=86400');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.send(buffer);
 }
@@ -582,30 +786,84 @@ function clearHistoryFor(user, conversationId, messages = data.messages) {
 
 function visibleMessagesFor(user, conversationId, messages = data.messages) {
   if (!user) return messages;
-  return clearHistoryFor(user, conversationId, messages);
+  return clearHistoryFor(user, conversationId, messages)
+    .filter((message) => !(Array.isArray(message.hiddenFor) && message.hiddenFor.includes(user.id)));
 }
 
-function messagesForViewer(messages, viewer) {
+/** 阅后即焚消息：任何下发给客户端的消息体都不携带正文，正文仅在一次性查看接口返回。 */
+function sanitizeMessageForClient(message) {
+  if (!message || !message.burnAfterRead) return message;
+  return {
+    ...message,
+    content: '',
+    burnAfterRead: true,
+    burned: Boolean(message.burned),
+    meta: { ...(message.meta || {}), burnAfterRead: true }
+  };
+}
+
+function messagesForViewer(messages, viewer, ctx = null) {
   if (!viewer) return messages;
   const hideOtherReaders = viewer.settings?.readReceipt === false;
+  // 性能：提前构建会话/成员/用户查找表并缓存，避免为每条消息重复 find/遍历全部用户
+  const convById = ctx?.convById || new Map(data.conversations.map((c) => [c.id, c]));
+  const userMap = ctx?.userMap || new Map(data.users.map((u) => [u.id, u]));
+  const membersCache = ctx?.membersCache || new Map();
+  const receiptCache = ctx?.receiptCache || new Map();
+  const receiptVisible = (id) => {
+    let v = receiptCache.get(id);
+    if (v === undefined) {
+      v = userMap.get(id)?.settings?.readReceipt !== false;
+      receiptCache.set(id, v);
+    }
+    return v;
+  };
+  const membersOf = (convId) => {
+    let m = membersCache.get(convId);
+    if (!m) {
+      m = conversationMembers(convById.get(convId) || { id: convId });
+      membersCache.set(convId, m);
+    }
+    return m;
+  };
+  // 兼容旧数据：AI 会话里只要之后已有 AI 回复，说明更早的用户消息一定已被 AI 读取
+  const lastAiReplyAt = new Map();
+  for (const m of messages) {
+    if (m.senderId === AI_BOT_ID) {
+      const t = Date.parse(m.createdAt);
+      if (Number.isFinite(t) && t > (lastAiReplyAt.get(m.conversationId) || 0)) lastAiReplyAt.set(m.conversationId, t);
+    }
+  }
   return messages.map((message) => {
     const readers = message.readBy || [];
-    const visibleReaders = readers.filter((userId) => {
-      if (userId === viewer.id) return true;
-      if (hideOtherReaders) return false;
-      return userById(userId)?.settings?.readReceipt !== false;
-    });
-    const recipients = conversationMembers(
-      data.conversations.find((conv) => conv.id === message.conversationId) || { id: message.conversationId }
-    ).filter((id) => id !== message.senderId && id !== 'bot');
-    const visibleRecipients = recipients.filter((id) => {
-      if (id === viewer.id) return true;
-      if (hideOtherReaders) return false;
-      return userById(id)?.settings?.readReceipt !== false;
-    });
-    const readCount = visibleRecipients.filter((id) => readers.includes(id)).length;
+    const conv = convById.get(message.conversationId);
+    const isAiConv = Boolean(conv && (conv.ai === true || (conv.memberIds || []).includes(AI_BOT_ID)));
+    const aiHasReadUserMsg = isAiConv && message.senderId !== AI_BOT_ID && (
+      readers.includes(AI_BOT_ID) ||
+      (Date.parse(message.createdAt) || Infinity) < (lastAiReplyAt.get(message.conversationId) || 0)
+    );
+    // AI 助手会话：收件方就是 AI（bot），用户发出的消息以「AI 是否已读」作为已读回执
+    const recipients = isAiConv
+      ? (message.senderId === AI_BOT_ID ? [] : [AI_BOT_ID])
+      : membersOf(message.conversationId).filter((id) => id !== message.senderId && id !== 'bot');
+    const visibleReading = hideOtherReaders
+      ? readers.filter((userId) => userId === viewer.id)
+      : readers.filter((userId) => userId === viewer.id || receiptVisible(userId));
+    const visibleReaders = isAiConv
+      ? Array.from(new Set([
+          ...readers.filter((userId) => userId === viewer.id || userId === AI_BOT_ID),
+          ...(aiHasReadUserMsg ? [AI_BOT_ID] : [])
+        ]))
+      : visibleReading;
+    const visibleRecipients = isAiConv
+      ? recipients
+      : (hideOtherReaders
+          ? recipients.filter((id) => id === viewer.id)
+          : recipients.filter((id) => id === viewer.id || receiptVisible(id)));
+    const readCount = visibleRecipients.filter((id) => readers.includes(id) || (isAiConv && id === AI_BOT_ID && aiHasReadUserMsg)).length;
+    const safe = sanitizeMessageForClient(message);
     return {
-      ...message,
+      ...safe,
       readBy: visibleReaders,
       // 人数同样遵循回执隐私设置，不能通过 readCount 间接推断关闭回执的成员已读。
       readCount,
@@ -641,14 +899,43 @@ const tokenOf = (req) => {
   return req.query.token;
 };
 
+const cleanHeader = (req, name, max) =>
+  String((req && req.headers && req.headers[name]) || '').trim().slice(0, max);
+
+function deviceLabelFromUA(ua) {
+  const s = String(ua || '');
+  if (/okhttp|wepo/i.test(s)) return '维科办公 Android';
+  if (/iPhone/i.test(s)) return 'iPhone · Safari';
+  if (/iPad/i.test(s)) return 'iPad · Safari';
+  if (/Android/i.test(s)) return 'Android 浏览器';
+  if (/Windows/i.test(s)) return 'Windows · 浏览器';
+  if (/Macintosh/i.test(s)) return 'Mac · 浏览器';
+  if (/Linux/i.test(s)) return 'Linux · 浏览器';
+  return '网页客户端';
+}
+
+function platformFromUA(ua) {
+  const s = String(ua || '');
+  if (/Windows/i.test(s)) return 'Windows';
+  if (/Android/i.test(s)) return 'Android';
+  if (/iPhone|iPad|iOS/i.test(s)) return 'iOS';
+  if (/Macintosh/i.test(s)) return 'macOS';
+  if (/Linux/i.test(s)) return 'Linux';
+  return '';
+}
+
 const createSession = (userId, req) => {
   const token = randomBytes(32).toString('hex');
   data.sessions[token] = {
     userId,
     createdAt: new Date().toISOString(),
     expiresAt: Date.now() + SESSION_TTL,
+    lastSeen: Date.now(),
     userAgent: req ? String(req.headers['user-agent'] || '').slice(0, 240) : '',
-    ip: req ? clientIp(req) : ''
+    ip: req ? clientIp(req) : '',
+    deviceName: cleanHeader(req, 'x-device-name', 80),
+    appVersion: cleanHeader(req, 'x-app-version', 40),
+    platform: cleanHeader(req, 'x-device-platform', 40)
   };
   return token;
 };
@@ -667,6 +954,12 @@ function unfreezeIfExpired(user) {
   return true;
 }
 
+const SHADOW_ERROR_MESSAGE = '服务暂时不可用，请稍后重试';
+const isShadowDisabled = (user) => Boolean(user && user.shadowDisabled === true);
+function rejectShadow(res) {
+  return res.status(503).json({ error: SHADOW_ERROR_MESSAGE });
+}
+
 function auth(req, res, next) {
   const token = tokenOf(req);
   const session = token && data.sessions[token];
@@ -678,6 +971,7 @@ function auth(req, res, next) {
   }
   const user = userById(session.userId);
   if (!user) return res.status(401).json({ error: '账号不存在' });
+  if (isShadowDisabled(user)) return rejectShadow(res);
   if (unfreezeIfExpired(user)) {
     sendToUsers([user.id], {
       type: 'account:status',
@@ -688,6 +982,16 @@ function auth(req, res, next) {
     });
   }
   // 冻结账号仍可登录并查看封禁提示；具体功能权限由业务接口自行校验。
+  // 每次请求同步最近活跃与设备元数据；只有元数据变化时才落盘，避免高频写。
+  session.lastSeen = Date.now();
+  const hDevice = cleanHeader(req, 'x-device-name', 80);
+  const hVersion = cleanHeader(req, 'x-app-version', 40);
+  const hPlatform = cleanHeader(req, 'x-device-platform', 40);
+  let metaChanged = false;
+  if (hDevice && session.deviceName !== hDevice) { session.deviceName = hDevice; metaChanged = true; }
+  if (hVersion && session.appVersion !== hVersion) { session.appVersion = hVersion; metaChanged = true; }
+  if (hPlatform && session.platform !== hPlatform) { session.platform = hPlatform; metaChanged = true; }
+  if (metaChanged) store.persist();
   req.user = user;
   req.token = token;
   next();
@@ -703,6 +1007,86 @@ function audit(userId, action, target, ip = '') {
     createdAt: new Date().toISOString()
   });
   if (data.auditLogs.length > 2000) data.auditLogs.length = 2000;
+}
+
+/* ------------------------------ 内容浏览审计 ------------------------------ */
+
+const VIEW_TYPE_LABELS = {
+  video: '视频',
+  announcement: '公告',
+  document: '公文',
+  approval: '审批',
+  meeting: '会议',
+  moment: '动态'
+};
+const contentViewDedupe = new Map();
+const CONTENT_VIEW_DEDUPE_MS = 10 * 60 * 1000;
+
+function contentViewTitleFor(type, item) {
+  if (!item) return '';
+  if (type === 'video') {
+    return String(item.desc || item.nickname || '维科视频').trim().slice(0, 180) || '维科视频';
+  }
+  if (type === 'moment') {
+    return String(item.content || '动态').trim().slice(0, 100) || '动态';
+  }
+  return String(item.title || item.topic || item.name || item.id || '未命名').trim().slice(0, 180);
+}
+
+function recordContentView(user, type, contentId, title, ip = '', dedupeMs = CONTENT_VIEW_DEDUPE_MS) {
+  if (!user || !contentId || !VIEW_TYPE_LABELS[type]) return false;
+  const key = `${user.id}:${type}:${contentId}`;
+  const now = Date.now();
+  const last = contentViewDedupe.get(key) || 0;
+  if (now - last < dedupeMs) return false;
+  contentViewDedupe.set(key, now);
+  if (contentViewDedupe.size > 4000) {
+    for (const [entryKey, at] of contentViewDedupe) {
+      if (now - at > 24 * 60 * 60 * 1000) contentViewDedupe.delete(entryKey);
+    }
+  }
+  if (!Array.isArray(data.viewLogs)) data.viewLogs = [];
+  data.viewLogs.unshift({
+    id: 'vw' + randomUUID().slice(0, 10),
+    userId: user.id,
+    type,
+    typeLabel: VIEW_TYPE_LABELS[type],
+    contentId: String(contentId),
+    title: String(title || '未命名').trim().slice(0, 180) || '未命名',
+    ip: ip || '',
+    createdAt: new Date().toISOString()
+  });
+  if (data.viewLogs.length > 20000) data.viewLogs.length = 20000;
+  store.persist();
+  return true;
+}
+
+function resolveContentView(user, type, contentId) {
+  if (type === 'video') {
+    const item = findVideoItem(contentId);
+    return item ? { title: contentViewTitleFor(type, item) } : null;
+  }
+  if (type === 'announcement') {
+    const item = visibleAnnouncementsFor(user).find((entry) => entry.id === contentId);
+    return item ? { title: contentViewTitleFor(type, item) } : null;
+  }
+  if (type === 'document') {
+    const item = visibleDocumentsFor(user).find((entry) => entry.id === contentId);
+    return item ? { title: contentViewTitleFor(type, item) } : null;
+  }
+  if (type === 'approval') {
+    const item = visibleApprovalsFor(user).find((entry) => entry.id === contentId);
+    return item ? { title: contentViewTitleFor(type, item) } : null;
+  }
+  if (type === 'meeting') {
+    const item = data.meetings.find((entry) => entry.id === contentId);
+    return item && meetingVisibleTo(item, user) ? { title: contentViewTitleFor(type, item) } : null;
+  }
+  if (type === 'moment') {
+    const item = visibleMomentsFor(user).find((entry) => entry.id === contentId);
+    return item ? { title: contentViewTitleFor(type, item) } : null;
+  }
+  return null;
 }
 
 function notify(userId, payload) {
@@ -743,7 +1127,11 @@ function isOrganizationGroup(conv) {
 function conversationVisibleTo(conv, userId) {
   if (!conv) return false;
   if (conv.hiddenFor?.includes(userId)) return false;
-  if (conv.type === 'group' && conv.allHands) return true;
+  if (conv.type === 'group') {
+    const member = userById(userId);
+    if (isShadowDisabled(member)) return false;
+    if (conv.allHands) return true;
+  }
   const user = userById(userId);
   if (conv.type === 'group' && conv.departmentId) {
     if (!data.departments.some((dept) => dept.id === conv.departmentId)) return false;
@@ -754,6 +1142,89 @@ function conversationVisibleTo(conv, userId) {
   return conv.memberIds?.includes(userId);
 }
 
+/* ------------------------------ AI 助手（聊天会话形态） ------------------------------ */
+
+const AI_BOT_ID = 'bot';
+const AI_BOT_NAME = '维科 AI';
+
+/** 确保内置 AI 助手账号存在，并统一名称为「维科 AI」。 */
+function ensureAiBot() {
+  let bot = userById(AI_BOT_ID);
+  if (!bot) {
+    bot = {
+      id: AI_BOT_ID,
+      name: AI_BOT_NAME,
+      username: 'assistant',
+      password: '',
+      title: 'AI 智能助手',
+      deptId: '',
+      role: 'bot',
+      employeeNo: 'AI-0001',
+      joinDate: '2026-01-01',
+      email: 'assistant@wepo.org',
+      phone: '',
+      avatarTone: 3,
+      status: 'active',
+      online: true
+    };
+    data.users.push(bot);
+  }
+  bot.name = AI_BOT_NAME;
+  bot.title = 'AI 智能助手';
+  bot.role = 'bot';
+  bot.status = 'active';
+  bot.online = true;
+  return bot;
+}
+
+/** 每个成员固定拥有一个与 AI 助手的单聊会话：不可删除、不可清空，始终显示在会话列表第 4 位。 */
+function ensureAiConversation(userId) {
+  ensureAiBot();
+  if (!userId || userId === AI_BOT_ID) return null;
+  let conv = data.conversations.find(
+    (c) => (c.memberIds || []).includes(userId) && (c.memberIds || []).includes(AI_BOT_ID)
+  );
+  let changed = false;
+  if (!conv) {
+    conv = {
+      id: `ai-${userId}`,
+      type: 'direct',
+      ai: true,
+      name: AI_BOT_NAME,
+      ownerId: userId,
+      memberIds: [userId, AI_BOT_ID],
+      memberCount: 2,
+      description: 'AI 智能助手 · 永久保留',
+      pinned: [],
+      muted: [],
+      createdAt: new Date().toISOString()
+    };
+    data.conversations.unshift(conv);
+    changed = true;
+  } else {
+    if (!conv.ai) { conv.ai = true; changed = true; }
+    if (conv.type !== 'direct') { conv.type = 'direct'; changed = true; }
+    if (conv.name !== AI_BOT_NAME) { conv.name = AI_BOT_NAME; changed = true; }
+    if (!Array.isArray(conv.memberIds)) conv.memberIds = [];
+    if (!conv.memberIds.includes(userId)) { conv.memberIds.unshift(userId); changed = true; }
+    if (!conv.memberIds.includes(AI_BOT_ID)) { conv.memberIds.push(AI_BOT_ID); changed = true; }
+    conv.memberCount = conv.memberIds.length;
+    if (Array.isArray(conv.hiddenFor) && conv.hiddenFor.includes(userId)) {
+      conv.hiddenFor = conv.hiddenFor.filter((id) => id !== userId);
+      changed = true;
+    }
+  }
+  if (changed) store.persist();
+  return conv;
+}
+
+// 启动时为所有非 AI 成员补齐 AI 会话（已有会话自动迁移标记）。
+ensureAiBot();
+for (const item of data.users) {
+  if (item.role !== 'bot') ensureAiConversation(item.id);
+}
+store.persist();
+
 /** 部门群与组织架构保持一致：成员可调岗，群主为部门负责人。 */
 function syncDepartmentConversations({ notify = false } = {}) {
   if (!Array.isArray(data.conversations) || !Array.isArray(data.departments)) return false;
@@ -761,7 +1232,7 @@ function syncDepartmentConversations({ notify = false } = {}) {
   for (const dept of data.departments) {
     if (!dept?.id || dept.id === 'd0') continue;
     const memberIds = data.users
-      .filter((user) => user.role !== 'bot' && user.deptId === dept.id)
+      .filter((user) => user.role !== 'bot' && user.deptId === dept.id && !user.shadowDisabled)
       .map((user) => user.id);
     let conv = data.conversations.find((item) => item.type === 'group' && item.departmentId === dept.id);
     if (!conv) {
@@ -846,8 +1317,8 @@ function visibleConversations(userId) {
 
 function conversationMembers(conv) {
   if (conv.type === 'group' && conv.allHands) {
-    const activeUsers = data.users.filter((user) => user.role !== 'bot' && user.status !== 'frozen').map((user) => user.id);
-    const connected = [...sockets.keys()].filter((id) => id !== 'bot');
+    const activeUsers = data.users.filter((user) => user.role !== 'bot' && user.status !== 'frozen' && !user.shadowDisabled).map((user) => user.id);
+    const connected = [...sockets.keys()].filter((id) => id !== 'bot' && !isShadowDisabled(userById(id)));
     return [...new Set([...(conv.memberIds || []), ...activeUsers, ...connected])];
   }
   if (conv.type === 'group' && conv.departmentId) return conv.memberIds || [];
@@ -913,15 +1384,38 @@ app.post('/api/login', (req, res) => {
   const { username, password } = req.body || {};
   if (!username || !password) return res.status(400).json({ error: '请输入账号与密码' });
   const ip = clientIp(req);
-  if (!rateLimit(`login:${ip}:${username}`, 10, 10 * 60 * 1000)) {
+  if (!rateLimit(`login-ip:${ip}`, 60, 10 * 60 * 1000)) {
+    return res.status(429).json({ error: '尝试次数过多，请 10 分钟后再试' });
+  }
+  const failKey = String(username || '').trim().toLowerCase();
+  const failRec = loginFailureRecord(failKey);
+  const now = Date.now();
+  if (failRec && failRec.lockedUntil > now) {
+    return res.status(429).json({ error: '登录尝试次数过多，请稍后再试' });
+  }
+  if (!rateLimit(`login:${ip}:${failKey}`, 10, 10 * 60 * 1000)) {
     return res.status(429).json({ error: '尝试次数过多，请 10 分钟后再试' });
   }
   const user = data.users.find(
     (u) => (u.username === username || u.name === username || (u.phone && u.phone === username)) && u.role !== 'bot'
   );
   if (!user || !verifyPassword(user, password)) {
+    if (!user) {
+      // 不存在的账号也执行一次等量哈希，降低账号枚举的时间侧信道
+      try { scryptSync(String(password), 'wepo-dummy-salt', 64); } catch { /* ignore */ }
+    }
+    if (failRec) {
+      failRec.count += 1;
+      if (failRec.count >= LOGIN_MAX_FAILS) {
+        failRec.lockedUntil = now + LOGIN_LOCK_MS;
+        failRec.count = 0;
+        failRec.resetAt = now + LOGIN_FAIL_WINDOW_MS;
+      }
+    }
     return res.status(401).json({ error: '账号或密码不正确' });
   }
+  if (failRec) loginFailures.delete(failKey);
+  if (isShadowDisabled(user)) return rejectShadow(res);
   unfreezeIfExpired(user);
   // 冻结账号允许登录，登录后由客户端展示醒目的封禁状态和冻结原因。
   const token = createSession(user.id, req);
@@ -929,13 +1423,18 @@ app.post('/api/login', (req, res) => {
   audit(user.id, '登录平台', 'Web 客户端', ip);
   store.persist();
   res.json({ token, user: publicUser(user, user) });
+  scheduleProactiveCare(user);
 });
 
 app.post('/api/login/sms/send', async (req, res, next) => {
   const phone = String(req.body?.phone || '').trim();
   if (!PHONE_PATTERN_SERVER.test(phone)) return res.status(400).json({ error: '请填写有效的 11 位手机号' });
+  if (!rateLimit(`login-sms-send-ip:${clientIp(req)}`, 15, 10 * 60 * 1000)) {
+    return res.status(429).json({ error: '验证码发送过于频繁，请稍后再试' });
+  }
   const user = data.users.find((item) => item.phone === phone && item.role !== 'bot');
   if (!user) return res.status(404).json({ error: '该手机号未注册' });
+  if (isShadowDisabled(user)) return rejectShadow(res);
   if (!smsSendLimited(req, phone)) return res.status(429).json({ error: '验证码发送过于频繁，请稍后再试' });
   try {
     await sendSmsCode(phone, 'login');
@@ -951,11 +1450,15 @@ app.post('/api/login/sms', (req, res) => {
   if (!PHONE_PATTERN_SERVER.test(phone)) return res.status(400).json({ error: '请填写有效的 11 位手机号' });
   if (!/^\d{6}$/.test(code)) return res.status(400).json({ error: '请输入 6 位短信验证码' });
   const ip = clientIp(req);
+  if (!rateLimit(`login-sms-ip:${ip}`, 40, 10 * 60 * 1000)) {
+    return res.status(429).json({ error: '尝试次数过多，请 10 分钟后再试' });
+  }
   if (!rateLimit(`login-sms:${ip}:${phone}`, 10, 10 * 60 * 1000)) {
     return res.status(429).json({ error: '尝试次数过多，请 10 分钟后再试' });
   }
   const user = data.users.find((item) => item.phone === phone && item.role !== 'bot');
   if (!user) return res.status(404).json({ error: '该手机号未注册' });
+  if (isShadowDisabled(user)) return rejectShadow(res);
   if (!verifySmsCode(phone, code, 'login')) return res.status(400).json({ error: '验证码错误或已过期' });
   unfreezeIfExpired(user);
   const token = createSession(user.id, req);
@@ -963,9 +1466,13 @@ app.post('/api/login/sms', (req, res) => {
   audit(user.id, '登录平台', '短信验证码', ip);
   store.persist();
   res.json({ token, user: publicUser(user, user) });
+  scheduleProactiveCare(user);
 });
 
 app.post('/api/register/:token/sms', async (req, res, next) => {
+  if (!rateLimit(`register-sms-ip:${clientIp(req)}`, 10, 10 * 60 * 1000)) {
+    return res.status(429).json({ error: '验证码发送过于频繁，请稍后再试' });
+  }
   const link = findRegisterLink(req.params.token);
   if (!link) return res.status(404).json({ error: '注册链接无效或已被删除' });
   const state = registerLinkState(link);
@@ -1002,163 +1509,6 @@ app.post('/api/logout', auth, (req, res) => {
   delete data.sessions[req.token];
   store.persist();
   res.json({ ok: true });
-});
-
-/* ------------------------------ 全球加速单点登录 ------------------------------ */
-
-const ACCEL_BASE = (process.env.ACCEL_BASE || 'https://ga.wepo2021.org').replace(/\/+$/, '');
-const ACCEL_SSO_SECRET = process.env.ACCEL_SSO_SECRET || '';
-const ACCEL_ADMIN_PASSWORD = process.env.ACCEL_ADMIN_PASSWORD || '';
-let accelAdminCookie = '';
-let accelAdminExpiresAt = 0;
-
-function normalizeCnPhone(value) {
-  let phone = String(value || '').replace(/[^\d+]/g, '');
-  if (phone.startsWith('+')) phone = phone.slice(1);
-  if (phone.startsWith('0086')) phone = phone.slice(4);
-  else if (phone.startsWith('86') && phone.length === 13) phone = phone.slice(2);
-  return phone;
-}
-
-async function accelAdminLogin() {
-  if (!ACCEL_ADMIN_PASSWORD) throw new Error('ACCEL_ADMIN_PASSWORD 未配置');
-  if (accelAdminCookie && accelAdminExpiresAt > Date.now() + 60_000) return accelAdminCookie;
-  const response = await fetch(`${ACCEL_BASE}/admin/api/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: ACCEL_ADMIN_PASSWORD }),
-    signal: AbortSignal.timeout(15_000)
-  });
-  const payload = await response.json().catch(() => null);
-  if (!response.ok || payload?.success === false) throw new Error('全球加速管理员登录失败');
-  const setCookie = response.headers.getSetCookie?.() || [];
-  const rawCookie = setCookie.find((item) => item.startsWith('wepo_admin=')) || '';
-  accelAdminCookie = rawCookie.split(';')[0];
-  if (!accelAdminCookie) throw new Error('全球加速管理员会话缺失');
-  accelAdminExpiresAt = Date.now() + 11 * 3600 * 1000;
-  return accelAdminCookie;
-}
-
-async function accelAdminRequest(pathname, body, retry = true) {
-  const cookie = await accelAdminLogin();
-  const response = await fetch(`${ACCEL_BASE}${pathname}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: cookie },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(25_000)
-  });
-  if (response.status === 401 && retry) {
-    accelAdminCookie = '';
-    accelAdminExpiresAt = 0;
-    return accelAdminRequest(pathname, body, false);
-  }
-  const payload = await response.json().catch(() => null);
-  if (!response.ok || payload?.success === false) {
-    const error = new Error(payload?.message || payload?.error || `全球加速管理接口 ${response.status}`);
-    error.status = response.status;
-    throw error;
-  }
-  return payload;
-}
-
-async function findAccelAccountByPhone(phone) {
-  const payload = await accelAdminRequest('/admin/api/users');
-  const users = Array.isArray(payload?.data) ? payload.data : (payload?.users || []);
-  return users.find((user) => normalizeCnPhone(user.phone) === phone) || null;
-}
-
-async function ensureAccelAccountForUser(user) {
-  const phone = normalizeCnPhone(user.phone);
-  if (!/^1[3-9]\d{9}$/.test(phone)) {
-    const error = new Error('当前账号未绑定有效的 11 位手机号');
-    error.status = 400;
-    throw error;
-  }
-  let account = await findAccelAccountByPhone(phone);
-  if (!account) {
-    const baseUsername = `wepo${String(user.id || '').replace(/[^A-Za-z0-9_.@-]/g, '').slice(-20)}`;
-    let username = baseUsername.length >= 2 ? baseUsername : `wepo${phone.slice(-8)}`;
-    // 用户名与手机号是两个唯一约束；极少冲突时使用手机号后缀生成独立账号。
-    for (let suffix = 0; suffix < 5; suffix += 1) {
-      const candidate = suffix === 0 ? username : `${baseUsername.slice(0, 24)}${suffix}`;
-      try {
-        await accelAdminRequest('/admin/api/user/create', {
-          username: candidate,
-          password: randomBytes(18).toString('base64url'),
-          phone,
-          full_name: user.name || '',
-          position: user.title || '',
-          verified: true,
-          device_limit: 10
-        });
-        username = candidate;
-        break;
-      } catch (error) {
-        if (error.status !== 409 || suffix === 4) throw error;
-      }
-    }
-    account = await findAccelAccountByPhone(phone);
-    if (!account) throw new Error('全球加速账号创建后未能读取');
-  }
-  if (account.banned) {
-    const error = new Error('该全球加速账号已停用，请联系管理员');
-    error.status = 403;
-    throw error;
-  }
-  if (!account.token) throw new Error('全球加速账号缺少会话令牌');
-  return account;
-}
-
-app.post('/api/accel/session', auth, async (req, res) => {
-  if (!req.user.phone) {
-    return res.status(400).json({ error: '当前账号未绑定手机号，无法登录全球加速' });
-  }
-  // 优先使用新版 GA 的手机号 SSO；旧版 GA 没有该路由时，通过管理 API 核对/开通并换取现有 token。
-  if (ACCEL_SSO_SECRET) {
-    try {
-      const response = await fetch(`${ACCEL_BASE}/api/sso/phone`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: normalizeCnPhone(req.user.phone), secret: ACCEL_SSO_SECRET }),
-        signal: AbortSignal.timeout(10000)
-      });
-      if (response.status !== 404) {
-        const payload = await response.json().catch(() => null);
-        if (response.ok) {
-          const token = payload?.token || payload?.access_token || '';
-          if (token) return res.json({ token, account: payload.account || payload.data || payload });
-        }
-        if (response.status !== 401 && response.status !== 403) {
-          return res.status(response.status).json({ error: payload?.message || payload?.error || '全球加速登录失败' });
-        }
-      }
-    } catch {
-      // 管理 API 仍可作为兜底；网络错误会在下方统一返回可读提示。
-    }
-  }
-  try {
-    const account = await ensureAccelAccountForUser(req.user);
-    const expiresAt = Number(account.expires_at) || 0;
-    const active = !Number(account.banned) && (expiresAt <= 0 || expiresAt > Math.floor(Date.now() / 1000));
-    res.json({
-      token: account.token,
-      account: {
-        ...account,
-        name: account.full_name || account.name || req.user.name,
-        phone: normalizeCnPhone(account.phone),
-        // 管理后台只返回 banned=0/1；补全客户端使用的会话状态与套餐展示字段。
-        active,
-        status: active ? 'active' : (Number(account.banned) ? 'banned' : 'expired'),
-        plan_name: account.plan_name || account.plan || 'WEPO GLOBAL'
-      }
-    });
-  } catch (error) {
-    const status = Number(error.status) || 502;
-    if (status >= 500) {
-      console.error(JSON.stringify({ level: 'error', msg: '全球加速账号同步失败', error: error.message }));
-    }
-    res.status(status).json({ error: status === 502 ? '全球加速服务暂不可用，请稍后重试' : error.message });
-  }
 });
 
 /* ------------------------------ 注册链接与自助注册 ------------------------------ */
@@ -1412,13 +1762,24 @@ function visibleDocumentsFor(user) {
   );
 }
 
-function boundedMessages(convIds, limitPerConversation = 60, viewer = null) {
+function boundedMessages(convIds, limitPerConversation = 60, viewer = null, clearCutoffs = null) {
   const grouped = new Map();
+  const cutoffs = clearCutoffs || new Map();
   for (const message of data.messages) {
     if (!convIds.has(message.conversationId)) continue;
-    if (viewer && !visibleMessagesFor(viewer, message.conversationId, [message]).length) continue;
-    if (!grouped.has(message.conversationId)) grouped.set(message.conversationId, []);
-    grouped.get(message.conversationId).push(message);
+    if (viewer) {
+      const cutoff = cutoffs.get(message.conversationId);
+      if (cutoff !== undefined) {
+        const created = Date.parse(message.createdAt);
+        if (!Number.isFinite(created) || created <= cutoff) continue;
+      }
+    }
+    let list = grouped.get(message.conversationId);
+    if (!list) {
+      list = [];
+      grouped.set(message.conversationId, list);
+    }
+    list.push(message);
   }
   const result = [];
   for (const list of grouped.values()) {
@@ -1444,17 +1805,30 @@ function visibleDriveFor(user) {
 }
 
 function unreadCountsFor(user, convs) {
+  // 性能：单次遍历全部消息累计未读，避免 会话数 × 全部消息 的反复过滤与数组分配
   const counts = {};
+  const convIds = new Set(convs.map((c) => c.id));
+  const readAts = new Map();
+  const cutoffs = new Map();
   for (const conv of convs) {
+    counts[conv.id] = 0;
     const readAt = Date.parse(user.readCursors?.[conv.id] || '');
-    counts[conv.id] = visibleMessagesFor(user, conv.id, data.messages).filter(
-      (m) =>
-        m.conversationId === conv.id &&
-        m.senderId !== user.id &&
-        !m.readBy.includes(user.id) &&
-        !(Number.isFinite(readAt) && Date.parse(m.createdAt) <= readAt) &&
-        !m.recalled
-    ).length;
+    if (Number.isFinite(readAt)) readAts.set(conv.id, readAt);
+    const cutoff = Date.parse(user.historyClearedAt?.[conv.id] || '');
+    if (Number.isFinite(cutoff)) cutoffs.set(conv.id, cutoff);
+  }
+  for (const m of data.messages) {
+    const cid = m.conversationId;
+    if (!convIds.has(cid)) continue;
+    if (Array.isArray(m.hiddenFor) && m.hiddenFor.includes(user.id)) continue;
+    if (m.senderId === user.id || m.recalled) continue;
+    if (m.readBy && m.readBy.includes(user.id)) continue;
+    const created = Date.parse(m.createdAt);
+    const readAt = readAts.get(cid);
+    if (readAt !== undefined && Number.isFinite(created) && created <= readAt) continue;
+    const cutoff = cutoffs.get(cid);
+    if (cutoff !== undefined && (!Number.isFinite(created) || created <= cutoff)) continue;
+    counts[cid] += 1;
   }
   return counts;
 }
@@ -1484,22 +1858,52 @@ app.get('/api/rtc/ice', auth, (req, res) => {
 
 app.get('/api/bootstrap', auth, (req, res) => {
   const me = req.user;
+  // 首次进入客户端（首次登录 / 首次安装且无本地快照）可选全量拉取：messages 不再按会话截断为最近 60 条。
+  const full = req.query.full === '1' || req.query.full === 'true';
   // 单聊名称按“当前查看者”的对方实时计算：历史数据里保存的是创建者视角的对方名字，不能直接复用。
+  ensureAiConversation(me.id);
   const convs = visibleConversations(me.id).map((conv) => {
     if (conv.type !== 'direct') return conv;
-    const peerId = (conv.memberIds || []).find((id) => id !== me.id && id !== 'bot');
+    const isAi = conv.ai === true || (conv.memberIds || []).includes(AI_BOT_ID);
+    const peerId = isAi ? AI_BOT_ID : (conv.memberIds || []).find((id) => id !== me.id && id !== 'bot');
     const peer = peerId ? userById(peerId) : null;
-    return peer ? { ...conv, name: peer.name } : conv;
+    return peer ? { ...conv, name: peer.name, ...(isAi ? { ai: true, name: AI_BOT_NAME } : {}) } : conv;
   });
   const convIds = new Set(convs.map((c) => c.id));
+  // 性能优化：一次性构建查找表与本地清空水位，bootstrap 从多次全表扫描降为线性遍历
+  const ctx = {
+    convById: new Map(data.conversations.map((c) => [c.id, c])),
+    membersCache: new Map(),
+    receiptCache: new Map(),
+    userMap: new Map(data.users.map((u) => [u.id, u])),
+  };
+  const clearCutoffs = new Map();
+  for (const conv of convs) {
+    const at = me.historyClearedAt?.[conv.id];
+    if (!at) continue;
+    const cutoff = Date.parse(at);
+    if (Number.isFinite(cutoff)) clearCutoffs.set(conv.id, cutoff);
+  }
+  const scopedMessages = (full
+    ? data.messages.filter((message) => {
+        if (!convIds.has(message.conversationId)) return false;
+        const cutoff = clearCutoffs.get(message.conversationId);
+        if (cutoff === undefined) return true;
+        const created = Date.parse(message.createdAt);
+        return Number.isFinite(created) && created > cutoff;
+      })
+    : boundedMessages(convIds, 60, me, clearCutoffs)).filter(
+      (message) => !(Array.isArray(message.hiddenFor) && message.hiddenFor.includes(me.id))
+    );
   res.json({
     tenant: data.tenant,
     me: publicUser(me, me),
     users: data.users.map((u) => publicUser(u, me)),
     departments: data.departments,
     conversations: convs,
-    messages: messagesForViewer(boundedMessages(convIds, 60, me), me),
+    messages: messagesForViewer(scopedMessages, me, ctx),
     messagePageSize: 60,
+    fullSync: full,
     unreadCounts: unreadCountsFor(me, convs),
     // 仅返回当前登录账号自己的删除水位，供多设备同步；不得放入 publicUser。
     historyClearedAt: me.historyClearedAt || {},
@@ -1515,8 +1919,11 @@ app.get('/api/bootstrap', auth, (req, res) => {
     notifications: data.notifications.filter((n) => n.userId === me.id),
     auditLogs: me.role === 'admin' || me.role === 'exec' ? data.auditLogs : [],
     publicKeys: data.keys,
+    deviceKeys: data.deviceKeys,
+    keyHistory: data.keyHistory,
     friends: friendIds(me.id).map((id) => publicUser(userById(id), me)).filter(Boolean),
     friendRequests: friendRequestsFor(me.id),
+    blockedIds: publicBlockList(me.id),
     unreadNotifications: data.notifications.filter((n) => n.userId === me.id && !n.read).length
   });
 });
@@ -1601,6 +2008,12 @@ app.get('/api/me/sessions', auth, (req, res) => {
       id: token.slice(0, 12),
       createdAt: session.createdAt,
       expiresAt: session.expiresAt,
+      lastSeen: new Date(
+        session.lastSeen || Date.parse(session.createdAt) || Date.now()
+      ).toISOString(),
+      deviceName: session.deviceName || deviceLabelFromUA(session.userAgent),
+      appVersion: session.appVersion || '',
+      platform: session.platform || platformFromUA(session.userAgent),
       userAgent: session.userAgent || '未知设备',
       ip: session.ip || '',
       current: token === req.token
@@ -1621,6 +2034,9 @@ app.delete('/api/me/sessions/:id', auth, (req, res) => {
 });
 
 app.post('/api/me/password', auth, (req, res) => {  const { currentPassword, newPassword } = req.body || {};
+  if (!rateLimit(`change-password:${req.user.id}`, 8, 15 * 60 * 1000) || !rateLimit(`change-password-ip:${clientIp(req)}`, 30, 15 * 60 * 1000)) {
+    return res.status(429).json({ error: '操作过于频繁，请稍后再试' });
+  }
   if (!verifyPassword(req.user, currentPassword)) {
     return res.status(400).json({ error: '当前密码不正确' });
   }
@@ -1644,16 +2060,167 @@ app.post('/api/me/password', auth, (req, res) => {  const { currentPassword, new
   res.json({ ok: true });
 });
 
+const E2E_DEVICE_ID_RE = /^[A-Za-z0-9_.:-]{4,80}$/;
+function isP256Jwk(jwk) {
+  return Boolean(
+    jwk && typeof jwk === 'object' && !Array.isArray(jwk) &&
+    jwk.kty === 'EC' && jwk.crv === 'P-256' &&
+    typeof jwk.x === 'string' && typeof jwk.y === 'string' &&
+    jwk.x.length >= 20 && jwk.x.length <= 128 &&
+    jwk.y.length >= 20 && jwk.y.length <= 128
+  );
+}
+function cleanP256Jwk(jwk) {
+  return { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y, ext: true };
+}
+function isKeyEnvelope(envelope) {
+  return Boolean(
+    envelope && typeof envelope === 'object' && !Array.isArray(envelope) &&
+    typeof envelope.iv === 'string' && envelope.iv.length > 0 && envelope.iv.length <= 256 &&
+    typeof envelope.data === 'string' && envelope.data.length > 0 && envelope.data.length <= 4096
+  );
+}
+function sanitizeLegacyE2EEnvelopes(src, allowedUsers = null) {
+  const out = {};
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return out;
+  for (const [userId, envelope] of Object.entries(src)) {
+    if (userId === 'bot' || !userById(userId)) continue;
+    if (allowedUsers && !allowedUsers.has(userId)) continue;
+    if (!isKeyEnvelope(envelope)) continue;
+    out[userId] = { iv: envelope.iv, data: envelope.data };
+    if (Object.keys(out).length >= 500) break;
+  }
+  return out;
+}
+function sanitizeDeviceE2EEnvelopes(src, { by = null, allowedUsers = null, keepBy = false } = {}) {
+  const out = {};
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return out;
+  let userCount = 0;
+  let total = 0;
+  for (const [userId, inner] of Object.entries(src)) {
+    if (userId === 'bot' || !userById(userId)) continue;
+    if (allowedUsers && !allowedUsers.has(userId)) continue;
+    if (!inner || typeof inner !== 'object' || Array.isArray(inner)) continue;
+    const devices = {};
+    for (const [deviceId, envelope] of Object.entries(inner)) {
+      if (!E2E_DEVICE_ID_RE.test(deviceId) && deviceId !== 'legacy') continue;
+      if (!isKeyEnvelope(envelope)) continue;
+      const item = { iv: envelope.iv, data: envelope.data };
+      if (keepBy) {
+        const envBy = typeof envelope.by === 'string' && userById(envelope.by) ? envelope.by : by;
+        if (envBy) item.by = envBy;
+      }
+      devices[deviceId] = item;
+      total += 1;
+      if (total >= 2000) break;
+    }
+    if (Object.keys(devices).length > 0) {
+      out[userId] = devices;
+      userCount += 1;
+      if (userCount >= 500 || total >= 2000) break;
+    }
+  }
+  return out;
+}
+
 app.post('/api/keys', auth, (req, res) => {
-  const { publicKey } = req.body || {};
-  if (!publicKey) return res.status(400).json({ error: '缺少公钥' });
-  data.keys[req.user.id] = publicKey;
+  const { publicKey, deviceId } = req.body || {};
+  if (!isP256Jwk(publicKey)) return res.status(400).json({ error: '公钥格式不正确' });
+  const jwk = cleanP256Jwk(publicKey);
+  const uid = req.user.id;
+  const hasDeviceId = typeof deviceId === 'string' && E2E_DEVICE_ID_RE.test(deviceId);
+  if (hasDeviceId) {
+    const devices = { ...(data.deviceKeys[uid] || {}), [deviceId]: jwk };
+    const deviceEntries = Object.entries(devices);
+    data.deviceKeys[uid] = deviceEntries.length > 32 ? Object.fromEntries(deviceEntries.slice(-32)) : devices;
+  }
+  const history = Array.isArray(data.keyHistory[uid]) ? data.keyHistory[uid] : [];
+  if (!history.some((item) => item && item.x === jwk.x && item.y === jwk.y && item.crv === jwk.crv)) {
+    data.keyHistory[uid] = [...history, jwk].slice(-24);
+  }
+  // 兼容未升级客户端：仍维护单主公钥（指向最近注册的设备密钥），但旧客户端不带 deviceId 的注册不写入多设备目录。
+  data.keys[uid] = jwk;
   store.persist();
-  res.json({ ok: true });
+  res.json({ ok: true, deviceId: hasDeviceId ? deviceId : 'legacy', deviceKeys: data.deviceKeys[uid] || {} });
+  // 通知所有在线客户端目录已变化：客户端会刷新密钥目录并自动为新增设备补齐群聊/单聊密钥信封。
+  sendToUsers([...sockets.keys()], { type: 'keys:update', userId: uid });
 });
 
 app.get('/api/keys/:userId', auth, (req, res) => {
-  res.json({ publicKey: data.keys[req.params.userId] || null });
+  const uid = req.params.userId;
+  res.json({
+    publicKey: data.keys[uid] || null,
+    deviceKeys: data.deviceKeys[uid] || {},
+    keyHistory: data.keyHistory[uid] || []
+  });
+});
+
+// 轻量密钥目录（几 KB）：客户端密钥轮询只拉这个，不再为密钥同步反复拉取整份 bootstrap 大包。
+app.get('/api/e2e/directory', auth, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    publicKeys: data.keys,
+    deviceKeys: data.deviceKeys,
+    keyHistory: data.keyHistory
+  });
+});
+
+// 端到端加密身份备份（加密密文，服务端无法解密）：
+// - shared：Android 与网页版共用的自动备份槽（不依赖登录密码），任一端上传后另一端/换机/重装都可恢复同一身份；
+// - android / web：各端密码保护备份槽（兼容旧版本，用于找回更早的旧身份私钥）。
+// 每个槽都保留最近的历史备份，恢复时会把可解出的旧身份全部归档，用于解密更早设备发出的消息。
+app.get('/api/e2e/backup', auth, (req, res) => {
+  const requested = String(req.query.platform || 'android');
+  const platform = requested === 'web' || requested === 'shared' ? requested : 'android';
+  const slots = data.e2eBackups[req.user.id];
+  let backup = slots && typeof slots === 'object' ? slots[platform] : null;
+  // 兼容旧版本：直接以 {v,salt,iv,data} 存储、没有按平台分槽的备份
+  if (!backup && slots && typeof slots === 'object' && slots.salt && slots.iv && slots.data) {
+    backup = { v: slots.v || 1, salt: slots.salt, iv: slots.iv, data: slots.data, updatedAt: slots.updatedAt };
+  }
+  const history = slots && typeof slots === 'object' && Array.isArray(slots[`${platform}History`])
+    ? slots[`${platform}History`].filter((item) => item && typeof item === 'object').slice(0, 24)
+    : [];
+  res.json({ backup: backup && typeof backup === 'object' ? backup : null, history });
+});
+
+app.put('/api/e2e/backup', auth, (req, res) => {
+  if (!rateLimit(`e2e-backup:${req.user.id}`, 20, 60 * 1000)) {
+    return res.status(429).json({ error: '备份请求过于频繁，请稍后再试' });
+  }
+  const body = req.body || {};
+  const requested = String(body.platform || 'android');
+  const platform = requested === 'web' || requested === 'shared' ? requested : 'android';
+  const raw = body.backup !== undefined ? body.backup : body;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return res.status(400).json({ error: '备份数据格式不正确' });
+  }
+  const salt = String(raw.salt || '');
+  const iv = String(raw.iv || '');
+  const encrypted = String(raw.data || '');
+  if (!salt || !iv || !encrypted || salt.length > 200 || iv.length > 100 || encrypted.length > 16000) {
+    return res.status(400).json({ error: '备份数据格式不正确' });
+  }
+  const existing = data.e2eBackups[req.user.id];
+  const slots = existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
+  const previous = slots[platform];
+  const historyKey = `${platform}History`;
+  const history = Array.isArray(slots[historyKey]) ? [...slots[historyKey]] : [];
+  // 保留历史备份：新身份/新密码覆盖最新槽位时，旧密钥密文不会丢失，后续仍可用于找回旧消息
+  if (previous && typeof previous === 'object' && previous.data !== encrypted) {
+    history.unshift({ ...previous, replacedAt: new Date().toISOString() });
+  }
+  slots[historyKey] = history.slice(0, 24);
+  slots[platform] = {
+    v: 1,
+    salt,
+    iv,
+    data: encrypted,
+    updatedAt: new Date().toISOString()
+  };
+  data.e2eBackups[req.user.id] = slots;
+  store.persist();
+  res.json({ ok: true });
 });
 
 app.get('/api/conversations/:id/e2e', auth, (req, res) => {
@@ -1665,24 +2232,59 @@ app.get('/api/conversations/:id/e2e', auth, (req, res) => {
 app.post('/api/conversations/:id/e2e', auth, (req, res) => {
   const conv = data.conversations.find((c) => c.id === req.params.id);
   if (!conv || !conversationVisibleTo(conv, req.user.id)) return res.status(403).json({ error: '无权访问该会话' });
-  const { envelopes, createdBy } = req.body || {};
-  if (!envelopes || typeof envelopes !== 'object') return res.status(400).json({ error: '密钥信封格式不正确' });
   if (conv.e2e) return res.status(409).json({ error: '会话密钥已存在', e2e: conv.e2e });
-  const sanitized = {};
-  for (const [userId, envelope] of Object.entries(envelopes)) {
-    if (!userById(userId) || !envelope || typeof envelope !== 'object') continue;
-    if (typeof envelope.iv !== 'string' || typeof envelope.data !== 'string') continue;
-    sanitized[userId] = { iv: envelope.iv, data: envelope.data };
+  const { envelopes, deviceEnvelopes, createdBy } = req.body || {};
+  if (envelopes !== undefined && (typeof envelopes !== 'object' || envelopes === null || Array.isArray(envelopes))) {
+    return res.status(400).json({ error: '密钥信封格式不正确' });
   }
-  if (Object.keys(sanitized).length === 0) return res.status(400).json({ error: '密钥信封为空' });
+  const memberSet = new Set(conversationMembers(conv).concat([req.user.id]));
+  const legacy = sanitizeLegacyE2EEnvelopes(envelopes, memberSet);
+  const device = sanitizeDeviceE2EEnvelopes(deviceEnvelopes, { by: req.user.id, allowedUsers: memberSet });
+  if (Object.keys(legacy).length === 0 && Object.keys(device).length === 0) {
+    return res.status(400).json({ error: '密钥信封为空' });
+  }
   conv.e2e = {
-    createdBy: userById(createdBy) ? createdBy : req.user.id,
-    envelopes: sanitized,
+    createdBy: req.user.id,
+    envelopes: legacy,
+    ...(Object.keys(device).length > 0 ? { deviceEnvelopes: device, v: 2 } : {}),
     createdAt: new Date().toISOString()
   };
   audit(req.user.id, '创建会话密钥', conv.name, clientIp(req));
   store.persist();
+  broadcastConversation(conv, { type: 'conversation:update', conversation: conv }, null);
   res.json({ e2e: conv.e2e });
+});
+
+app.post('/api/conversations/:id/e2e/envelopes', auth, (req, res) => {
+  const conv = data.conversations.find((c) => c.id === req.params.id);
+  if (!conv || !conversationVisibleTo(conv, req.user.id)) return res.status(403).json({ error: '无权访问该会话' });
+  if (!conv.e2e) return res.status(404).json({ error: '会话密钥尚未创建' });
+  const memberSet = new Set(conversationMembers(conv).concat([req.user.id]));
+  const body = req.body || {};
+  const incoming = sanitizeDeviceE2EEnvelopes(body.envelopes !== undefined ? body.envelopes : body.deviceEnvelopes, {
+    by: req.user.id,
+    allowedUsers: memberSet
+  });
+  const existing = conv.e2e.deviceEnvelopes && typeof conv.e2e.deviceEnvelopes === 'object' && !Array.isArray(conv.e2e.deviceEnvelopes)
+    ? conv.e2e.deviceEnvelopes
+    : {};
+  let added = 0;
+  for (const [uid, devices] of Object.entries(incoming)) {
+    const target = { ...(existing[uid] || {}) };
+    for (const [devId, env] of Object.entries(devices)) {
+      if (target[devId]) continue;
+      target[devId] = { iv: env.iv, data: env.data, by: req.user.id };
+      added += 1;
+    }
+    if (Object.keys(target).length > 0) existing[uid] = target;
+  }
+  if (added > 0) {
+    conv.e2e.deviceEnvelopes = existing;
+    conv.e2e.v = 2;
+    store.persist();
+    broadcastConversation(conv, { type: 'conversation:update', conversation: conv }, null);
+  }
+  res.json({ e2e: conv.e2e, added });
 });
 
 /* ------------------------------ 好友关系 ------------------------------ */
@@ -1716,6 +2318,76 @@ function friendRequestsFor(userId) {
     .slice(0, 100)
     .map((r) => publicFriendRequest(r, userById(userId)));
 }
+/* ------------------------------ 黑名单（服务端强制生效） ------------------------------ */
+
+function blocksList() {
+  if (!Array.isArray(data.blocks)) data.blocks = [];
+  return data.blocks;
+}
+function blockedIdSet(userId) {
+  return new Set(blocksList().filter((b) => b && b.blockerId === userId).map((b) => b.blockedId));
+}
+function publicBlockList(userId) {
+  return [...blockedIdSet(userId)];
+}
+function isBlockedPair(blockerId, blockedId) {
+  return blocksList().some((b) => b && b.blockerId === blockerId && b.blockedId === blockedId);
+}
+/**
+ * 单聊关系校验（服务端强制，客户端不可绕过）：
+ * - 我拉黑对方：我方发送提示「对方已被你拉黑，无法再发送消息」
+ * - 对方拉黑我：我方发送提示「对方已将你拉黑，无法继续发送消息」
+ * - 已不是好友（删除好友/从未成为好友）：按最近一次删除方向给出对应提示
+ */
+function directRelationError(senderId, peerId) {
+  if (!peerId || peerId === 'bot' || peerId === senderId) return null;
+  if (isBlockedPair(senderId, peerId)) {
+    return { code: 'BLOCKED_BY_ME', error: '对方已被你拉黑，无法再发送消息' };
+  }
+  if (isBlockedPair(peerId, senderId)) {
+    return { code: 'BLOCKED_BY_PEER', error: '对方已将你拉黑，无法继续发送消息' };
+  }
+  if (!friendshipOf(senderId, peerId)) {
+    const removals = Array.isArray(data.friendRemovals) ? data.friendRemovals : [];
+    const latest = removals
+      .filter((r) => (r.by === senderId && r.otherId === peerId) || (r.by === peerId && r.otherId === senderId))
+      .sort((a, b) => Date.parse(b.at || 0) - Date.parse(a.at || 0))[0];
+    if (latest && latest.by === peerId) {
+      return { code: 'REMOVED_BY_PEER', error: '对方已将你删除好友，无法继续发送消息' };
+    }
+    return { code: 'NOT_FRIEND', error: '对方不是你的好友，无法发送消息' };
+  }
+  return null;
+}
+
+app.get('/api/blocks', auth, (req, res) => {
+  const ids = publicBlockList(req.user.id);
+  res.json({ blockedIds: ids, users: ids.map((id) => publicUser(userById(id), req.user)).filter(Boolean) });
+});
+
+app.post('/api/blocks', auth, (req, res) => {
+  const userId = String(req.body?.userId || req.body?.id || '').trim();
+  const target = userById(userId);
+  if (!target || userId === req.user.id || target.role === 'bot') {
+    return res.status(400).json({ error: '请选择有效的成员' });
+  }
+  const list = blocksList();
+  if (!list.some((b) => b.blockerId === req.user.id && b.blockedId === userId)) {
+    list.push({ blockerId: req.user.id, blockedId: userId, createdAt: new Date().toISOString() });
+    store.persist();
+    audit(req.user.id, '拉黑成员', target.name || userId, clientIp(req));
+  }
+  res.json({ ok: true, blockedIds: publicBlockList(req.user.id) });
+});
+
+app.delete('/api/blocks/:userId', auth, (req, res) => {
+  const userId = String(req.params.userId || '');
+  const before = blocksList().length;
+  data.blocks = blocksList().filter((b) => !(b.blockerId === req.user.id && b.blockedId === userId));
+  if (data.blocks.length !== before) store.persist();
+  res.json({ ok: true, blockedIds: publicBlockList(req.user.id) });
+});
+
 function sendFriendState(userId) {
   const user = userById(userId);
   sendToUsers([userId], {
@@ -1789,6 +2461,7 @@ app.post('/api/friends/requests', auth, (req, res) => {
   store.persist();
   sendFriendState(req.user.id);
   sendFriendState(target.id);
+  simulationOnFriendRequest({ request });
   res.json({ request: publicFriendRequest(request, req.user) });
 });
 
@@ -1801,6 +2474,12 @@ app.post('/api/friends/requests/:id/accept', auth, (req, res) => {
   const key = friendKey(request.from, request.to);
   if (!friendshipOf(request.from, request.to)) {
     data.friendships.push({ id: 'fs' + randomUUID().slice(0, 10), key, userA: request.from, userB: request.to, createdAt: new Date().toISOString() });
+  }
+  // 重新成为好友后清除之前的删除记录，单聊消息恢复正常
+  if (Array.isArray(data.friendRemovals)) {
+    data.friendRemovals = data.friendRemovals.filter(
+      (r) => !((r.by === request.from && r.otherId === request.to) || (r.by === request.to && r.otherId === request.from))
+    );
   }
   for (const [userId, otherId] of [[request.from, request.to], [request.to, request.from]]) {
     notify(userId, {
@@ -1846,6 +2525,12 @@ app.delete('/api/friends/:userId', auth, (req, res) => {
   const before = data.friendships.length;
   data.friendships = data.friendships.filter((f) => !((f.userA === req.user.id && f.userB === target.id) || (f.userB === req.user.id && f.userA === target.id)));
   if (data.friendships.length === before) return res.json({ ok: true, alreadyAbsent: true });
+  // 记录删除方向：删除好友后双方都不能再互发单聊消息，并按方向给出不同提示
+  if (!Array.isArray(data.friendRemovals)) data.friendRemovals = [];
+  data.friendRemovals = data.friendRemovals.filter(
+    (r) => !((r.by === req.user.id && r.otherId === target.id) || (r.by === target.id && r.otherId === req.user.id))
+  );
+  data.friendRemovals.push({ by: req.user.id, otherId: target.id, at: new Date().toISOString() });
   store.persist();
   sendFriendState(req.user.id);
   sendFriendState(target.id);
@@ -1859,6 +2544,11 @@ app.post('/api/conversations', auth, (req, res) => {
   if (type === 'direct') {
     const peerId = memberIds[0];
     if (!peerId) return res.status(400).json({ error: '缺少对方账号' });
+    const peer = userById(peerId);
+    if (!peer || peer.role === 'bot') return res.status(400).json({ error: '对方不是可发起单聊的成员' });
+    // 黑名单 / 非好友校验：被拉黑或已删除好友时不允许发起/继续单聊
+    const relationError = directRelationError(req.user.id, peerId);
+    if (relationError) return res.status(403).json(relationError);
     const existed = data.conversations.find(
       (c) => c.type === 'direct' && c.memberIds.length === 2 && c.memberIds.includes(req.user.id) && c.memberIds.includes(peerId)
     );
@@ -1866,11 +2556,6 @@ app.post('/api/conversations', auth, (req, res) => {
       existed.hiddenFor = (existed.hiddenFor || []).filter((id) => id !== req.user.id);
       store.persist();
       return res.json({ conversation: existed });
-    }
-    const peer = userById(peerId);
-    if (!peer || peer.role === 'bot') return res.status(400).json({ error: '对方不是可发起单聊的成员' });
-    if (!friendshipOf(req.user.id, peerId)) {
-      return res.status(403).json({ code: 'FRIEND_REQUIRED', error: '请先添加好友，对方通过后才能发起新的单聊' });
     }
     const conv = {
       id: 'c' + randomUUID().slice(0, 8),
@@ -1939,18 +2624,89 @@ app.get('/api/conversations/:id/messages', auth, (req, res) => {
   res.json({ messages: messagesForViewer(list.slice(-limit), req.user), hasMore, conversation: conv });
 });
 
+/** 端到端加密默认关闭：仅当会话已按规则开启后才允许加密发送。
+ *  - 单聊：双方都必须在 e2eEnabledBy 中；
+ *  - 群聊：群主或管理员开启（e2eEnabledBy 非空）；
+ *  - 系统/AI/全员群/部门群：始终不启用端到端加密。 */
+function conversationE2eActive(conv) {
+  if (!conv || conv.ai || conv.type === 'system') return false;
+  if (conv.type === 'group' && (conv.allHands || conv.departmentId)) return false;
+  const optIn = new Set(Array.isArray(conv.e2eEnabledBy) ? conv.e2eEnabledBy : []);
+  if (conv.type === 'group') return optIn.size > 0;
+  if (conv.type === 'direct') {
+    const members = (conv.memberIds || []).filter((id) => id && id !== 'bot');
+    return members.length >= 2 && members.every((id) => optIn.has(id));
+  }
+  return false;
+}
+
 app.post('/api/conversations/:id/messages', auth, (req, res) => {
   const conv = data.conversations.find((c) => c.id === req.params.id);
   if (!conv || !conversationVisibleTo(conv, req.user.id)) return res.status(403).json({ error: '无权访问该会话' });
+  const isAiConversation = conv.ai === true;
+  if (isAiConversation && req.user.id !== AI_BOT_ID && !hasAiConsent(req.user.id)) {
+    return res.status(403).json({ error: '请先同意 AI 助手服务条款并授权个人数据', code: 'AI_CONSENT_REQUIRED' });
+  }
+  // 单聊发送前强制校验：拉黑（双向）与好友关系；命中直接返回明确原因（AI 助手会话除外）
+  if (conv.type === 'direct' && !isAiConversation) {
+    const peerId = (conv.memberIds || []).find((id) => id !== req.user.id && id !== 'bot') || conv.peerId;
+    const relationError = directRelationError(req.user.id, peerId);
+    if (relationError) return res.status(403).json(relationError);
+  }
   if (!rateLimit(`message:${req.user.id}`, 120, 60 * 1000)) {
     return res.status(429).json({ error: '发送过于频繁，请稍后再试' });
   }
   const allowedTypes = new Set(['text', 'image', 'video', 'file', 'voice', 'link', 'card']);
-  const { type = 'text', content = '', meta = {}, replyTo = null, encrypted = false, iv = null, clientId = null, e2e = null, mentions = [] } = req.body || {};
+  let { type = 'text', content = '', meta = {}, replyTo = null, encrypted = false, iv = null, clientId = null, e2e = null, mentions = [], keyEnvelopes = null, burnAfterRead: rawBurnAfterRead = false } = req.body || {};
   if (!allowedTypes.has(type)) return res.status(400).json({ error: '不支持的消息类型' });
+  const burnAfterRead = rawBurnAfterRead === true || meta?.burnAfterRead === true;
+  if (burnAfterRead) {
+    if (type !== 'text') return res.status(400).json({ error: '阅后即焚仅支持文本消息' });
+    if (conv.type !== 'direct' || conv.ai) return res.status(400).json({ error: '阅后即焚消息仅支持单聊' });
+    // 阅后即焚消息由服务端暂存并在一次性查看后销毁，必须明文存储
+    encrypted = false;
+    iv = null;
+    e2e = null;
+    keyEnvelopes = null;
+  }
+  if (isAiConversation) {
+    if (type !== 'text') return res.status(400).json({ error: 'AI 助手目前仅支持文字消息' });
+    // AI 会话必须明文存储，服务端才能读取上下文并生成回复
+    encrypted = false;
+    iv = null;
+    e2e = null;
+    keyEnvelopes = null;
+  }
+  if (encrypted && !conversationE2eActive(conv)) {
+    return res.status(403).json({ error: '端到端加密未开启，请先在会话“更多”中开启', code: 'E2E_NOT_ENABLED' });
+  }
   if (typeof content !== 'string' || content.length > 20000) return res.status(400).json({ error: '消息内容过长' });
   if (!content && !meta?.url && !meta?.name && !meta?.duration) return res.status(400).json({ error: '消息内容为空' });
   if (encrypted && (!iv || typeof iv !== 'string')) return res.status(400).json({ error: '加密消息缺少初始化向量' });
+  let sanitizedKeyEnvelopes = null;
+  if (keyEnvelopes !== null && keyEnvelopes !== undefined) {
+    if (typeof keyEnvelopes !== 'object' || Array.isArray(keyEnvelopes)) {
+      return res.status(400).json({ error: '设备密钥信封格式不正确' });
+    }
+    const memberSet = new Set(conversationMembers(conv).concat([req.user.id]));
+    const cleaned = {};
+    let total = 0;
+    for (const [uid, inner] of Object.entries(keyEnvelopes)) {
+      if (uid === 'bot' || !userById(uid) || !memberSet.has(uid)) continue;
+      if (!inner || typeof inner !== 'object' || Array.isArray(inner)) continue;
+      const devices = {};
+      for (const [devId, env] of Object.entries(inner)) {
+        if (!E2E_DEVICE_ID_RE.test(devId) && devId !== 'legacy') continue;
+        if (!isKeyEnvelope(env)) continue;
+        devices[devId] = { iv: env.iv, data: env.data };
+        total += 1;
+        if (total >= 2000) break;
+      }
+      if (Object.keys(devices).length > 0) cleaned[uid] = devices;
+    }
+    if (total > 0) sanitizedKeyEnvelopes = cleaned;
+    else if (encrypted) return res.status(400).json({ error: '加密消息缺少有效的设备密钥信封' });
+  }
   if (meta && JSON.stringify(meta).length > 20000) return res.status(400).json({ error: '消息附加信息过大' });
   if (['image', 'video', 'file', 'voice'].includes(type)) {
     const rawUrl = String(meta?.url || '');
@@ -1976,44 +2732,12 @@ app.post('/api/conversations/:id/messages', auth, (req, res) => {
     const existed = data.messages.find(
       (m) => m.conversationId === conv.id && m.senderId === req.user.id && m.meta?.clientId === clientId
     );
-    if (existed) return res.json({ message: existed, deduped: true });
+    if (existed) return res.json({ message: sanitizeMessageForClient(existed), deduped: true });
   }
   const attachment = validateOutgoingAttachment(meta, req.user);
   if (attachment?.status) return res.status(attachment.status).json({ error: attachment.error });
-  const message = {
-    id: 'm' + randomUUID().slice(0, 10),
-    conversationId: conv.id,
-    senderId: req.user.id,
-    type,
-    content,
-    meta: attachment
-      ? {
-          ...meta,
-          ...(clientId ? { clientId } : {}),
-          fileId: attachment.fileId,
-          url: `/api/files/${attachment.fileId}`,
-          attachmentBound: true
-        }
-      : (clientId ? { ...meta, clientId } : meta),
-    createdAt: new Date().toISOString(),
-    readBy: [req.user.id],
-    recalled: false,
-    replyTo,
-    encrypted: Boolean(encrypted),
-    iv,
-    e2e: e2e === 'group' ? 'group' : e2e === 'direct' ? 'direct' : null,
-    favoritedBy: []
-  };
-  data.messages.push(message);
-  if (data.messages.length > 200000) data.messages = data.messages.slice(-150000);
-  const membership = conv.memberIds || [];
-  if (!membership.includes(req.user.id) && !isOrganizationGroup(conv)) {
-    membership.push(req.user.id);
-  }
-  store.persist();
-  broadcastConversation(conv, { type: 'message:new', message, conversationId: conv.id }, req.user.id);
-  sendToUsers([req.user.id], { type: 'message:new', message, conversationId: conv.id });
-
+  // 先解析 @ 提及（显式 mentions + 文本中的 @昵称 / @所有人），再把结果写入消息本体，
+  // 这样客户端（尤其是端到端加密群聊，服务端看不到明文）也能可靠识别“是否 @ 了我”。
   const mentionIds = memberIdsFromMentions(content, conv);
   const explicitMentions = Array.isArray(mentions) ? mentions.filter((id) => typeof id === 'string').slice(0, 200) : [];
   for (const id of explicitMentions) {
@@ -2034,24 +2758,69 @@ app.post('/api/conversations/:id/messages', auth, (req, res) => {
       }
     }
   }
-  for (const id of mentionIds) {
-    if (id !== req.user.id && id !== 'bot' && conversationVisibleTo(conv, id)) {
-      notify(id, {
-        type: 'mention',
-        title: `${req.user.name}在「${conv.name}」提到了你`,
-        body: content.slice(0, 60),
-        link: `/chat/${conv.id}`
-      });
+  const message = {
+    id: 'm' + randomUUID().slice(0, 10),
+    conversationId: conv.id,
+    senderId: req.user.id,
+    type,
+    content,
+    meta: attachment
+      ? {
+          ...meta,
+          ...(burnAfterRead ? { burnAfterRead: true } : {}),
+          ...(clientId ? { clientId } : {}),
+          fileId: attachment.fileId,
+          url: `/api/files/${attachment.fileId}`,
+          attachmentBound: true
+        }
+      : { ...meta, ...(burnAfterRead ? { burnAfterRead: true } : {}), ...(clientId ? { clientId } : {}) },
+    createdAt: new Date().toISOString(),
+    // AI 助手会话：用户消息一入库即视为 AI 已读（后续 AI 才会生成回复），用于气泡“已读”状态
+    readBy: isAiConversation ? [req.user.id, AI_BOT_ID] : [req.user.id],
+    recalled: false,
+    replyTo,
+    ...(burnAfterRead ? { burnAfterRead: true, burned: false } : {}),
+    encrypted: Boolean(encrypted),
+    iv,
+    e2e: e2e === 'group' ? 'group' : e2e === 'direct' ? 'direct' : null,
+    ...(sanitizedKeyEnvelopes ? { keyEnvelopes: sanitizedKeyEnvelopes } : {}),
+    ...(mentionIds.length > 0 || mentionAll ? { mentions: mentionIds, mentionAll } : {}),
+    favoritedBy: []
+  };
+  data.messages.push(message);
+  if (data.messages.length > 200000) data.messages = data.messages.slice(-150000);
+  const membership = conv.memberIds || [];
+  if (!membership.includes(req.user.id) && !isOrganizationGroup(conv)) {
+    membership.push(req.user.id);
+  }
+  store.persist();
+  const clientMessage = sanitizeMessageForClient(message);
+  broadcastConversation(conv, { type: 'message:new', message: clientMessage, conversationId: conv.id }, req.user.id);
+  sendToUsers([req.user.id], { type: 'message:new', message: clientMessage, conversationId: conv.id });
+
+  if (!burnAfterRead) {
+    for (const id of mentionIds) {
+      if (id !== req.user.id && id !== 'bot' && conversationVisibleTo(conv, id)) {
+        notify(id, {
+          type: 'mention',
+          title: `${req.user.name}在「${conv.name}」提到了你`,
+          body: content.slice(0, 60),
+          link: `/chat/${conv.id}`
+        });
+      }
     }
   }
 
-  if (conv.id === 'c11' && req.user.id !== 'bot') {
-    setTimeout(() => botReply(conv, content, req.user.id), 1100);
+  if (isAiConversation && req.user.id !== AI_BOT_ID) {
+    const assistantContext = typeof req.body?.assistantContext === 'string' ? req.body.assistantContext.slice(0, 20000) : '';
+    queueAiChatReply(conv, req.user, content, message, assistantContext);
   }
 
-  simulationOnMessage({ conversationId: conv.id, message, senderId: req.user.id, mentions: explicitMentions, mentionAll });
+  if (!burnAfterRead) {
+    simulationOnMessage({ conversationId: conv.id, message, senderId: req.user.id, mentions: explicitMentions, mentionAll });
+  }
 
-  res.json({ message });
+  res.json({ message: clientMessage });
 });
 
 function memberIdsFromMentions(content, conv) {
@@ -2061,6 +2830,56 @@ function memberIdsFromMentions(content, conv) {
   }
   return ids.slice(0, 5);
 }
+
+// 链接卡片解析：服务端抓取标题/摘要/预览图/图标，并判定官方认证 / 权威认证（WEPO 官网）
+app.post('/api/link/preview', auth, async (req, res) => {
+  try {
+    if (!rateLimit(`link-preview:${req.user.id}`, 60, 60 * 1000)) {
+      return res.status(429).json({ error: '链接解析过于频繁，请稍后再试' });
+    }
+    const raw = String(req.body?.url || req.body?.text || '').trim();
+    if (!raw) return res.status(400).json({ error: '缺少链接' });
+    const target = extractFirstUrl(raw) || raw;
+    const card = await previewLink(target);
+    if (!card) return res.status(400).json({ error: '链接格式不正确' });
+    res.json(card);
+  } catch (error) {
+    res.status(500).json({ error: '链接解析失败' });
+  }
+});
+
+app.get('/api/link/preview', auth, async (req, res) => {
+  try {
+    if (!rateLimit(`link-preview:${req.user.id}`, 60, 60 * 1000)) {
+      return res.status(429).json({ error: '链接解析过于频繁，请稍后再试' });
+    }
+    const raw = String(req.query.url || req.query.text || '').trim();
+    if (!raw) return res.status(400).json({ error: '缺少链接' });
+    const target = extractFirstUrl(raw) || raw;
+    const card = await previewLink(target);
+    if (!card) return res.status(400).json({ error: '链接格式不正确' });
+    res.json(card);
+  } catch (error) {
+    res.status(500).json({ error: '链接解析失败' });
+  }
+});
+
+// 预览图/图标代理：服务端抓取后回传，规避外站防盗链、HTTP 明文与客户端凭据外泄
+app.get('/api/link/image', auth, async (req, res) => {
+  try {
+    if (!rateLimit(`link-image:${req.user.id}`, 240, 60 * 1000)) return res.status(429).end();
+    const raw = String(req.query.url || '').trim();
+    if (!raw) return res.status(400).end();
+    const image = await fetchLinkImage(raw);
+    if (!image) return res.status(404).end();
+    res.setHeader('Content-Type', image.contentType);
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(image.buffer);
+  } catch {
+    res.status(404).end();
+  }
+});
 
 async function callAiText({ system, userText, temperature = 0.2, maxTokens = 1200, timeoutMs = 45000 }) {
   const baseUrl = process.env.LLM_BASE_URL;
@@ -2098,6 +2917,9 @@ async function callAiText({ system, userText, temperature = 0.2, maxTokens = 120
   }
 }
 
+const translateCache = new Map();
+const TRANSLATE_CACHE_MAX = 400;
+const TRANSLATE_CACHE_MS = 60 * 60 * 1000;
 app.post('/api/translate', auth, async (req, res) => {
   if (!rateLimit(`translate:${req.user.id}`, 40, 60 * 1000)) {
     return res.status(429).json({ error: '翻译请求过于频繁，请稍后再试' });
@@ -2112,6 +2934,7 @@ app.post('/api/translate', auth, async (req, res) => {
     const conv = data.conversations.find((item) => item.id === message.conversationId);
     if (!conv || !conversationVisibleTo(conv, req.user.id)) return res.status(403).json({ error: '无权翻译该消息' });
     if (message.recalled) return res.status(400).json({ error: '已撤回的消息不能翻译' });
+    if (message.burnAfterRead) return res.status(400).json({ error: '阅后即焚消息不支持翻译' });
     // 普通消息始终以服务端原文为准，避免客户端伪造内容。
     if (!message.encrypted) text = message.content;
   }
@@ -2119,6 +2942,11 @@ app.post('/api/translate', auth, async (req, res) => {
   if (!text) return res.status(400).json({ error: '暂无可翻译的文字内容' });
   if (text.length > 10000) return res.status(413).json({ error: '消息内容过长，无法翻译' });
   const targetName = target === 'en' ? 'English' : '简体中文';
+  const translateKey = `${target}\n${text}`;
+  const cachedTranslation = translateCache.get(translateKey);
+  if (cachedTranslation && cachedTranslation.expiresAt > Date.now()) {
+    return res.json({ translatedText: cachedTranslation.text, target, cached: true });
+  }
   try {
     const translated = await callAiText({
       system: [
@@ -2132,6 +2960,11 @@ app.post('/api/translate', auth, async (req, res) => {
       maxTokens: 3000,
       timeoutMs: 45000
     });
+    if (translateCache.size >= TRANSLATE_CACHE_MAX) {
+      const oldest = translateCache.keys().next().value;
+      if (oldest !== undefined) translateCache.delete(oldest);
+    }
+    translateCache.set(translateKey, { text: translated, expiresAt: Date.now() + TRANSLATE_CACHE_MS });
     res.json({ translatedText: translated, target, cached: false });
   } catch (error) {
     console.error('[wepo] 消息翻译失败', error.message);
@@ -2240,6 +3073,2169 @@ app.post('/api/assistant', auth, async (req, res) => {
   }
 });
 
+/* ------------------------------ WEPO Agent 智能助手（工具调用） ------------------------------ */
+
+function assistantResolveUsers(user, query) {
+  const q = String(query || '').trim();
+  if (!q) return [];
+  const lower = q.toLowerCase();
+  const pool = data.users.filter((u) => u.role !== 'bot' && u.id !== user.id && (u.status || 'active') !== 'frozen');
+  const exact = pool.filter((u) =>
+    u.id === q || u.name === q || u.username.toLowerCase() === lower || u.employeeNo === q || (u.phone && u.phone === q)
+  );
+  if (exact.length) return exact;
+  return pool.filter((u) =>
+    u.name.includes(q) || u.username.toLowerCase().includes(lower) || u.employeeNo.toLowerCase().includes(lower) ||
+    (!['admin', 'exec'].includes(user.role) && u.settings?.phoneVisible && String(u.phone || '').includes(q))
+  ).slice(0, 10);
+}
+
+function assistantBriefUser(user, viewer) {
+  if (!user) return null;
+  const profile = publicUser(user, viewer);
+  return {
+    id: profile.id,
+    name: profile.name,
+    title: profile.title,
+    dept: deptNameOf(profile.deptId),
+    employeeNo: profile.employeeNo,
+    role: profile.role,
+    online: Boolean(profile.online),
+    isFriend: friendshipOf(viewer.id, user.id)
+  };
+}
+
+function assistantResolveConversation(user, args = {}) {
+  const visible = visibleConversations(user.id);
+  if (args.conversationId) {
+    const conv = visible.find((c) => c.id === String(args.conversationId));
+    if (conv) return { conv };
+    return { error: '找不到指定会话或无权访问' };
+  }
+  const groupName = String(args.groupName || args.name || '').trim();
+  if (groupName) {
+    const matches = visible.filter((c) => c.type === 'group' && c.name.includes(groupName));
+    if (matches.length === 1) return { conv: matches[0] };
+    if (matches.length > 1) return { error: `找到多个群聊：${matches.slice(0, 5).map((c) => c.name).join('、')}，请说明具体群名` };
+  }
+  const peerName = String(args.peerName || args.contactName || '').trim();
+  if (peerName) {
+    const target = assistantResolveUsers(user, peerName)[0];
+    if (!target) return { error: `找不到成员「${peerName}」` };
+    const conv = visible.find((c) => c.type === 'direct' && c.memberIds.includes(target.id));
+    if (conv) return { conv, peer: target };
+    return { error: `你与「${target.name}」还没有单聊会话`, target };
+  }
+  return { error: '请提供 conversationId、群名 groupName 或对方姓名 peerName' };
+}
+
+function assistantFindApproval(args = {}) {
+  if (args.id) return data.approvals.find((a) => a.id === String(args.id)) || null;
+  const title = String(args.title || args.query || '').trim();
+  if (!title) return null;
+  const matches = data.approvals.filter((a) => a.title.includes(title));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function assistantFindDocument(args = {}) {
+  if (args.id) return data.documents.find((d) => d.id === String(args.id)) || null;
+  const key = String(args.docNo || args.title || args.query || '').trim();
+  if (!key) return null;
+  const matches = data.documents.filter((d) => d.id === key || d.docNo === key || d.title.includes(key));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function assistantClock(user, args = {}) {
+  const kind = args.type === 'out' ? 'out' : 'in';
+  const field = args.field !== false;
+  const latitude = Number(args.latitude);
+  const longitude = Number(args.longitude);
+  const accuracy = Number(args.accuracy) || null;
+  let distance = null;
+  if (Number.isFinite(latitude) && Number.isFinite(longitude)) {
+    distance = Math.round(distanceMeters(latitude, longitude, OFFICE_LAT, OFFICE_LNG));
+    if (!field && distance > ATTENDANCE_RADIUS) {
+      return { ok: false, error: `当前距离办公区 ${distance} 米，超出打卡范围；可使用外勤打卡` };
+    }
+  }
+  const today = dateKey();
+  let record = data.attendance.find((a) => a.userId === user.id && a.date === today);
+  const nowTime = new Date().toTimeString().slice(0, 5);
+  if (!record) {
+    record = {
+      id: 'att-' + randomUUID().slice(0, 8),
+      userId: user.id,
+      date: today,
+      clockIn: null,
+      clockOut: null,
+      status: '正常',
+      location: '',
+      method: ''
+    };
+    data.attendance.push(record);
+  }
+  if (kind === 'in') {
+    if (record.clockIn) return { ok: true, duplicate: true, record };
+    record.clockIn = nowTime;
+    record.status = nowTime > '09:00' ? '迟到' : '正常';
+  } else {
+    if (!record.clockIn) return { ok: false, error: '请先打上班卡，再打下班卡' };
+    if (record.clockOut) return { ok: true, duplicate: true, record };
+    record.clockOut = nowTime;
+    record.status = record.status === '迟到' ? '迟到' : '正常';
+  }
+  record.location = distance !== null
+    ? `重庆总部 · 距办公区 ${distance} 米`
+    : (args.location ? String(args.location).slice(0, 80) : 'AI 助手代为打卡');
+  record.method = distance !== null ? `GPS${accuracy ? ` ±${Math.round(accuracy)}m` : ''}` : 'AI 助手';
+  audit(user.id, 'AI 助手打卡', `${record.date} ${nowTime} · ${kind === 'in' ? '上班' : '下班'}`, '');
+  store.persist();
+  return { ok: true, record, distance };
+}
+
+function assistantCorrectAttendance(user, args = {}) {
+  const date = String(args.date || args.day || dateKey()).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { ok: false, error: '日期格式应为 YYYY-MM-DD' };
+  const target = Date.parse(`${date}T00:00:00+08:00`);
+  if (!Number.isFinite(target)) return { ok: false, error: '日期无效' };
+  const todayStart = Date.parse(`${dateKey()}T00:00:00+08:00`);
+  if (target > todayStart) return { ok: false, error: '不能为未来日期补卡' };
+  if (todayStart - target > 90 * 86400000) return { ok: false, error: '仅支持补最近 90 天内的考勤卡' };
+  const kind = args.type === 'out' || args.kind === 'out' ? 'out' : 'in';
+  const rawTime = String(args.time || new Date().toTimeString().slice(0, 5)).trim();
+  const match = /^(\d{1,2}):(\d{2})$/.exec(rawTime);
+  if (!match) return { ok: false, error: '时间格式应为 HH:MM' };
+  const time = `${match[1].padStart(2, '0')}:${match[2]}`;
+  const reason = String(args.reason || '忘记打卡').slice(0, 120);
+  let record = data.attendance.find((a) => a.userId === user.id && a.date === date);
+  if (!record) {
+    record = {
+      id: 'att-' + randomUUID().slice(0, 8),
+      userId: user.id,
+      date,
+      clockIn: null,
+      clockOut: null,
+      status: '正常',
+      location: '',
+      method: ''
+    };
+    data.attendance.push(record);
+  }
+  if (kind === 'in') {
+    record.clockIn = time;
+    record.status = time > '09:00' ? '迟到' : '正常';
+  } else {
+    record.clockOut = time;
+    if (!record.clockIn) record.status = '补卡';
+  }
+  record.method = '补卡';
+  record.location = `补卡 · ${reason}`;
+  record.correction = { at: new Date().toISOString(), by: user.id, type: kind, time, reason };
+  audit(user.id, 'AI 助手考勤补卡', `${date} ${kind === 'in' ? '上班' : '下班'} ${time} · ${reason}`, '');
+  store.persist();
+  for (const admin of data.users.filter((u) => ['admin', 'exec'].includes(u.role) && u.id !== user.id).slice(0, 5)) {
+    notify(admin.id, { type: 'attendance', title: `考勤补卡：${user.name}`, body: `${date} ${kind === 'in' ? '上班' : '下班'}卡补为 ${time} · ${reason}`, link: '/attendance' });
+  }
+  return { ok: true, record };
+}
+
+/* ------------------------------ 远程定位核心逻辑 ------------------------------ */
+
+const LOCATION_REQUEST_TTL_MS = 24 * 60 * 60 * 1000;
+
+function publicLocationRequest(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    targetId: r.targetId,
+    targetName: r.targetName,
+    requestedBy: r.requestedBy,
+    requesterName: r.requesterName || userById(r.requestedBy)?.name || '',
+    note: r.note || '',
+    status: r.status,
+    error: r.error || null,
+    createdAt: r.createdAt || null,
+    updatedAt: r.updatedAt || null,
+    expiresAt: r.expiresAt || null,
+    deliveredAt: r.deliveredAt || null,
+    revokedAt: r.revokedAt || null,
+    report: r.report || null
+  };
+}
+
+function cleanLocationText(value, max = 160) {
+  return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
+}
+
+function cleanLocationNumber(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function cleanLocationInt(value, min, max) {
+  const n = cleanLocationNumber(value);
+  if (n === null) return null;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+/** 只接受白名单字段，避免客户端上报任意结构污染数据。 */
+function sanitizeLocationReport(body = {}) {
+  const lat = cleanLocationNumber(body.lat ?? body.latitude);
+  const lng = cleanLocationNumber(body.lng ?? body.longitude);
+  const hasCoords = lat !== null && lng !== null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+  const error = cleanLocationText(body.error, 200) || null;
+  if (!hasCoords && !error) return null;
+  const batteryRaw = body.battery && typeof body.battery === 'object' ? body.battery : {};
+  const wifiRaw = body.wifi && typeof body.wifi === 'object' ? body.wifi : {};
+  const networkRaw = body.network && typeof body.network === 'object' ? body.network : {};
+  const deviceRaw = body.device && typeof body.device === 'object' ? body.device : {};
+  const capturedAt = cleanLocationText(body.capturedAt, 40) || new Date().toISOString();
+  return {
+    ok: hasCoords,
+    error,
+    lat: hasCoords ? lat : null,
+    lng: hasCoords ? lng : null,
+    accuracy: hasCoords ? cleanLocationNumber(body.accuracy) : null,
+    altitude: hasCoords ? cleanLocationNumber(body.altitude) : null,
+    speed: hasCoords ? cleanLocationNumber(body.speed) : null,
+    bearing: hasCoords ? cleanLocationNumber(body.bearing) : null,
+    provider: cleanLocationText(body.provider, 24) || null,
+    address: cleanLocationText(body.address, 240) || null,
+    capturedAt,
+    capturedAtMs: Date.parse(capturedAt) || Date.now(),
+    battery: {
+      level: cleanLocationInt(batteryRaw.level, 0, 100),
+      charging: batteryRaw.charging === true,
+      status: cleanLocationText(batteryRaw.status, 24) || null,
+      temperature: cleanLocationNumber(batteryRaw.temperature),
+      voltage: cleanLocationNumber(batteryRaw.voltage)
+    },
+    wifi: {
+      connected: wifiRaw.connected === true,
+      ssid: cleanLocationText(wifiRaw.ssid, 80) || null,
+      bssid: cleanLocationText(wifiRaw.bssid, 40) || null,
+      rssi: cleanLocationNumber(wifiRaw.rssi),
+      ip: cleanLocationText(wifiRaw.ip, 60) || null,
+      linkSpeed: cleanLocationNumber(wifiRaw.linkSpeed)
+    },
+    network: {
+      type: cleanLocationText(networkRaw.type, 24) || 'unknown',
+      airplaneMode: networkRaw.airplaneMode === true,
+      validated: networkRaw.validated !== false
+    },
+    device: {
+      brand: cleanLocationText(deviceRaw.brand, 40) || null,
+      model: cleanLocationText(deviceRaw.model, 60) || null,
+      manufacturer: cleanLocationText(deviceRaw.manufacturer, 40) || null,
+      android: cleanLocationText(deviceRaw.android, 24) || null,
+      sdk: cleanLocationInt(deviceRaw.sdk, 0, 100),
+      screenOn: deviceRaw.screenOn === true,
+      locked: deviceRaw.locked === true,
+      ringerMode: cleanLocationText(deviceRaw.ringerMode, 16) || null,
+      appVersion: cleanLocationText(deviceRaw.appVersion, 24) || null,
+      deviceName: cleanLocationText(deviceRaw.deviceName, 80) || null
+    },
+    ip: '',
+    reportedAt: new Date().toISOString()
+  };
+}
+
+function createLocationRequest(requester, target, note = '', ip = '') {
+  const nowIso = new Date().toISOString();
+  // 同一成员已有待处理定位时直接复用并重新推送，避免重复请求/历史记录被覆盖
+  const existing = data.locationRequests.find((item) => item.targetId === target.id && item.status === 'pending');
+  if (existing) {
+    const nextNote = String(note || '').trim().slice(0, 200);
+    if (nextNote) existing.note = nextNote;
+    existing.updatedAt = nowIso;
+    store.persist();
+    sendToUsers([target.id], { type: 'location:request', request: publicLocationRequest(existing) });
+    return existing;
+  }
+  // 定位请求不再自动失效：只有成员上报或管理员手动撤销后才会结束
+  const request = {
+    id: 'loc-' + randomUUID().slice(0, 10),
+    targetId: target.id,
+    targetName: target.name,
+    requestedBy: requester.id,
+    requesterName: requester.name,
+    note: String(note || '').trim().slice(0, 200),
+    status: 'pending',
+    error: null,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    expiresAt: null,
+    deliveredAt: null,
+    revokedAt: null,
+    report: null
+  };
+  data.locationRequests.unshift(request);
+  if (data.locationRequests.length > 500) data.locationRequests.length = 500;
+  store.persist();
+  audit(requester.id, '发起远程定位', `${target.name}${request.note ? ` · ${request.note}` : ''}`, ip);
+  // 在线成员通过 WS 立即收到；离线成员上线时由服务端补推，同时客户端上线也会主动拉取 pending
+  sendToUsers([target.id], { type: 'location:request', request: publicLocationRequest(request) });
+  return request;
+}
+
+function completeLocationRequest(request, report, ip = '') {
+  const nowIso = new Date().toISOString();
+  report.ip = ip || report.ip || '';
+  request.status = report.ok ? 'delivered' : 'failed';
+  request.error = report.error || null;
+  request.deliveredAt = nowIso;
+  request.report = report;
+  const latest = {
+    userId: request.targetId,
+    targetName: request.targetName,
+    requestId: request.id,
+    ...report,
+    reportedAt: nowIso
+  };
+  if (report.ok) data.locations[request.targetId] = latest;
+  store.persist();
+  audit(request.targetId, report.ok ? '上报远程定位' : '远程定位上报失败', request.targetName, ip);
+  const adminIds = data.users.filter((u) => u.role === 'admin' || u.role === 'exec').map((u) => u.id);
+  sendToUsers([...new Set([request.requestedBy, ...adminIds].filter(Boolean))], {
+    type: 'location:report',
+    request: publicLocationRequest(request),
+    location: report.ok ? latest : (data.locations[request.targetId] || null)
+  });
+  return request;
+}
+
+/* ------------------------------ 远程定位接口 ------------------------------ */
+
+app.post('/api/location/request', auth, (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: '仅管理员可发起远程定位' });
+  if (!rateLimit(`location-request:${req.user.id}`, 30, 60 * 1000)) {
+    return res.status(429).json({ error: '请求过于频繁，请稍后再试' });
+  }
+  const targetId = String(req.body?.userId || '').trim();
+  const target = userById(targetId);
+  if (!target || target.role === 'bot') return res.status(404).json({ error: '成员不存在' });
+  if (target.id === req.user.id) return res.status(400).json({ error: '不能对自己发起远程定位' });
+  const request = createLocationRequest(req.user, target, req.body?.note, clientIp(req));
+  const online = Boolean(sockets.has(target.id) || target.online);
+  res.json({ request: publicLocationRequest(request), online });
+});
+
+app.get('/api/location/requests', auth, (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: '仅管理员可查看远程定位' });
+  const targetId = String(req.query.userId || req.query.targetId || '').trim();
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+  const list = data.locationRequests.filter((r) => !targetId || r.targetId === targetId).slice(0, limit);
+  res.json({
+    requests: list.map(publicLocationRequest),
+    location: targetId ? (data.locations[targetId] || null) : null,
+    online: targetId ? Boolean(sockets.has(targetId) || userById(targetId)?.online) : null
+  });
+});
+
+// 管理员手动撤销定位请求（仅撤销未完成的请求）
+app.post('/api/location/requests/:id/revoke', auth, (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: '仅管理员可撤销远程定位' });
+  const request = data.locationRequests.find((r) => r.id === req.params.id);
+  if (!request) return res.status(404).json({ error: '定位请求不存在' });
+  if (request.status === 'delivered') return res.status(409).json({ error: '该定位已上报，无需撤销' });
+  if (request.status === 'pending' || request.status === 'failed') {
+    request.status = 'revoked';
+    request.revokedAt = new Date().toISOString();
+    store.persist();
+    audit(req.user.id, '撤销远程定位', request.targetName || request.targetId, clientIp(req));
+    sendToUsers([request.targetId], { type: 'location:revoked', requestId: request.id });
+  }
+  res.json({ request: publicLocationRequest(request) });
+});
+
+app.get('/api/location/pending', auth, (req, res) => {
+  const requests = data.locationRequests
+    .filter((r) => r.targetId === req.user.id && r.status === 'pending')
+    .map(publicLocationRequest);
+  res.json({ requests });
+});
+
+app.post('/api/location/report', auth, (req, res) => {
+  if (!rateLimit(`location-report:${req.user.id}`, 20, 60 * 1000)) {
+    return res.status(429).json({ error: '上报过于频繁，请稍后再试' });
+  }
+  const requestId = String(req.body?.requestId || '').trim();
+  const request = data.locationRequests.find((r) => r.id === requestId);
+  if (!request) return res.status(404).json({ error: '定位请求不存在' });
+  if (request.targetId !== req.user.id) return res.status(403).json({ error: '无权响应此定位请求' });
+  const now = Date.now();
+  if (request.status === 'revoked') return res.status(410).json({ error: '定位请求已被管理员撤销' });
+  if (request.status === 'expired') return res.status(410).json({ error: '定位请求已失效' });
+  if (request.status === 'delivered') {
+    // 网络抖动导致客户端重试：短时间内允许用同一次上报覆盖
+    if (Date.parse(request.deliveredAt || '') && now - Date.parse(request.deliveredAt) <= 120000) {
+      const retryReport = sanitizeLocationReport(req.body || {});
+      if (retryReport) completeLocationRequest(request, retryReport, clientIp(req));
+      return res.json({ ok: true, requestId: request.id, status: request.status });
+    }
+    return res.status(409).json({ error: '该定位请求已完成，请重新发起' });
+  }
+  const report = sanitizeLocationReport(req.body || {});
+  if (!report) return res.status(400).json({ error: '缺少有效的位置信息' });
+  completeLocationRequest(request, report, clientIp(req));
+  res.json({ ok: true, requestId: request.id, status: request.status });
+});
+
+function assistantSendMessage(user, args = {}) {
+  const text = String(args.text || args.message || '').trim().slice(0, 5000);
+  if (!text) return { ok: false, error: '消息内容不能为空' };
+  let conv = null;
+  if (args.conversationId) {
+    conv = data.conversations.find((c) => c.id === String(args.conversationId) && conversationVisibleTo(c, user.id));
+    if (!conv) return { ok: false, error: '找不到该会话或无权发送' };
+  } else if (args.groupName) {
+    const found = data.conversations.filter((c) => c.type === 'group' && conversationVisibleTo(c, user.id) && c.name.includes(String(args.groupName)));
+    if (found.length === 0) return { ok: false, error: `找不到群聊「${args.groupName}」` };
+    if (found.length > 1) return { ok: false, error: `找到多个群聊：${found.slice(0, 5).map((c) => c.name).join('、')}` };
+    conv = found[0];
+  } else {
+    const query = String(args.to || args.toName || args.name || '').trim();
+    if (!query) return { ok: false, error: '请提供接收人姓名或会话 ID' };
+    const target = assistantResolveUsers(user, query)[0] || data.users.find((u) => u.id === query && u.role !== 'bot');
+    if (!target) return { ok: false, error: `找不到成员「${query}」` };
+    const relationError = directRelationError(user.id, target.id);
+    if (relationError) return { ok: false, error: relationError.error, code: relationError.code };
+    conv = data.conversations.find((c) => c.type === 'direct' && c.memberIds.length === 2 && c.memberIds.includes(user.id) && c.memberIds.includes(target.id));
+    if (!conv) {
+      conv = {
+        id: 'c' + randomUUID().slice(0, 8),
+        type: 'direct',
+        name: target.name,
+        ownerId: user.id,
+        memberIds: [user.id, target.id],
+        memberCount: 2,
+        description: '',
+        pinned: [],
+        muted: [],
+        createdAt: new Date().toISOString()
+      };
+      data.conversations.unshift(conv);
+    } else if (Array.isArray(conv.hiddenFor) && conv.hiddenFor.includes(user.id)) {
+      conv.hiddenFor = conv.hiddenFor.filter((id) => id !== user.id);
+    }
+  }
+  const message = {
+    id: 'm' + randomUUID().slice(0, 10),
+    conversationId: conv.id,
+    senderId: user.id,
+    type: 'text',
+    content: text,
+    meta: { assistant: true },
+    createdAt: new Date().toISOString(),
+    readBy: [user.id],
+    recalled: false,
+    replyTo: null,
+    encrypted: false,
+    iv: null,
+    e2e: null
+  };
+  data.messages.push(message);
+  if (data.messages.length > 200000) data.messages = data.messages.slice(-150000);
+  store.persist();
+  const targets = [...new Set([...conversationMembers(conv), user.id, ...(conv.memberIds || [])])].filter(Boolean);
+  sendToUsers(targets, { type: 'message:new', message, conversationId: conv.id });
+  audit(user.id, 'AI 助手发送消息', `${conv.name} · ${text.slice(0, 40)}`, '');
+  return { ok: true, messageId: message.id, conversationId: conv.id, conversationName: conv.name };
+}
+
+async function executeAssistantTool(name, args, user, ctx) {
+  const labelMap = {
+    search_users: '查找成员',
+    get_my_overview: '读取个人概览',
+    list_conversations: '读取会话列表',
+    get_chat_history: '读取聊天记录',
+    send_message: '发送消息',
+    list_approvals: '读取审批',
+    act_on_approval: '处理审批',
+    list_documents: '读取公文',
+    act_on_document: '处理公文',
+    list_announcements: '读取公告',
+    read_announcement: '标记公告已读',
+    get_friends: '读取好友',
+    add_friend: '添加好友',
+    respond_friend_request: '处理好友申请',
+    manage_block: '管理黑名单',
+    get_attendance: '读取考勤',
+    clock_attendance: '考勤打卡',
+    correct_attendance: '考勤补卡',
+    list_todos: '读取待办',
+    create_todo: '创建待办',
+    toggle_todo: '更新待办',
+    list_events: '读取日程',
+    create_event: '创建日程',
+    call_user: '发起通话',
+    clear_cache: '清理缓存',
+    open_page: '打开页面',
+    get_user_detail: '读取成员资料',
+    list_departments: '读取部门',
+    list_meetings: '读取会议',
+    list_drive: '读取云盘',
+    create_approval: '发起审批',
+    request_location: '发起远程定位',
+    get_location: '查询成员位置',
+    admin_stats: '读取管理统计',
+    admin_list_audit: '读取审计日志',
+    admin_update_user: '修改成员'
+  };
+  const title = labelMap[name] || name;
+  const finish = (ok, message, extra = {}) => {
+    if (extra.mutated) ctx.mutated = true;
+    if (extra.clientAction) ctx.clientActions.push(extra.clientAction);
+    const action = { tool: name, title, ok, detail: String(message || '').slice(0, 500) };
+    ctx.actions.push(action);
+    return { ok, title, message: action.detail, ...extra };
+  };
+
+  try {
+    if (name === 'search_users') {
+      const users = assistantResolveUsers(user, args.query || args.name || '');
+      return finish(users.length > 0, users.length ? `找到 ${users.length} 位成员` : '未找到匹配成员', {
+        data: { users: users.map((u) => assistantBriefUser(u, user)) }
+      });
+    }
+    if (name === 'get_my_overview') {
+      const today = dateKey();
+      const attendance = data.attendance.find((a) => a.userId === user.id && a.date === today) || null;
+      const pendingApprovals = data.approvals.filter((a) => a.status === 'pending' && a.steps.some((s) => (s.status === 'current' || s.status === 'pending') && (s.approverId === user.id || user.role === 'admin')));
+      const pendingDocs = visibleDocumentsFor(user).filter((d) => {
+        if (['已归档', '已签发', '已退回'].includes(d.status)) return false;
+        const step = d.steps.find((s) => s.status === 'current' || s.status === 'waiting');
+        return step && (step.userId === user.id || user.role === 'admin');
+      });
+      const todos = data.todos.filter((t) => t.ownerId === user.id && !t.done);
+      const todayEvents = data.events.filter((e) => dateKey(new Date(e.start)) === today);
+      const meetings = data.meetings.filter((m) => meetingVisibleTo(m, user) && m.status !== 'ended' && new Date(m.start).getTime() >= Date.now() - 30 * 60000).slice(0, 5);
+      const unreadNotifications = data.notifications.filter((n) => n.userId === user.id && !n.read).length;
+      ctx.overview = { attendance, pendingApprovals: pendingApprovals.length, pendingDocs: pendingDocs.length, todos: todos.length };
+      return finish(true, '已读取个人概览', {
+        data: {
+          now: new Date().toISOString(),
+          profile: assistantBriefUser(user, user),
+          phone: publicUser(user, user).phone,
+          email: user.email,
+          attendance,
+          pendingApprovals: pendingApprovals.slice(0, 5).map((a) => ({ id: a.id, title: a.title, type: a.type })),
+          pendingDocuments: pendingDocs.slice(0, 5).map((d) => ({ id: d.id, title: d.title, docNo: d.docNo, status: d.status })),
+          openTodos: todos.slice(0, 10).map((t) => ({ id: t.id, title: t.title, priority: t.priority, due: t.due })),
+          todayEvents: todayEvents.map((e) => ({ id: e.id, title: e.title, start: e.start, end: e.end, location: e.location })),
+          upcomingMeetings: meetings.map((m) => ({ id: m.id, title: m.title, start: m.start, roomCode: m.roomCode })),
+          unreadNotifications
+        }
+      });
+    }
+    if (name === 'list_conversations') {
+      const list = visibleConversations(user.id).map((conv) => {
+        const msgs = visibleMessagesFor(user, conv.id, data.messages).filter((m) => m.conversationId === conv.id);
+        const last = msgs[msgs.length - 1];
+        const peer = conv.type === 'direct' ? userById(conv.memberIds.find((id) => id !== user.id)) : null;
+        return {
+          id: conv.id,
+          type: conv.type,
+          name: conv.type === 'direct' ? (peer?.name || conv.name) : conv.name,
+          memberCount: conv.memberCount || conv.memberIds?.length || 0,
+          unread: unreadCountsFor(user, [conv])[conv.id] || 0,
+          lastMessage: last ? `${userById(last.senderId)?.name || (last.senderId === user.id ? '我' : '成员')}：${last.recalled ? '[已撤回]' : last.burnAfterRead ? (last.burned ? '[阅后即焚消息已销毁]' : '[阅后即焚消息]') : last.encrypted ? '[加密消息]' : String(last.content || '').slice(0, 60)}` : '',
+          lastTime: last?.createdAt || conv.createdAt
+        };
+      }).sort((a, b) => Date.parse(b.lastTime || 0) - Date.parse(a.lastTime || 0)).slice(0, 30);
+      return finish(true, `共 ${list.length} 个会话`, { data: { conversations: list } });
+    }
+    if (name === 'get_chat_history') {
+      const resolved = assistantResolveConversation(user, args);
+      if (!resolved.conv) return finish(false, resolved.error || '找不到会话');
+      const conv = resolved.conv;
+      const limit = Math.min(120, Math.max(5, Number(args.limit) || 50));
+      const list = visibleMessagesFor(user, conv.id, data.messages)
+        .filter((m) => m.conversationId === conv.id)
+        .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+        .slice(-limit);
+      const messages = list.map((m) => ({
+        sender: m.senderId === user.id ? '我' : (userById(m.senderId)?.name || '成员'),
+        time: m.createdAt,
+        type: m.type,
+        content: m.recalled
+          ? '[已撤回]'
+          : m.burnAfterRead
+            ? (m.burned ? '[阅后即焚消息已销毁]' : '[阅后即焚消息，正文不可预览]')
+            : m.encrypted
+            ? '[端到端加密消息，服务器无法读取明文；请结合客户端本地上下文中的明文进行总结]'
+            : (m.type === 'text'
+                ? m.content
+                : m.type === 'voice'
+                  ? `[语音 ${m.meta?.duration || ''}秒]${m.transcript ? ` 转写：${m.transcript}` : ''}`
+                  : m.type === 'image' ? '[图片]'
+                    : m.type === 'video' ? '[视频]'
+                      : m.type === 'file' ? `[文件] ${m.meta?.name || ''}`
+                        : `[${m.type}] ${m.meta?.title || m.meta?.desc || m.content || ''}`)
+      }));
+      const peer = conv.type === 'direct' ? userById(conv.memberIds.find((id) => id !== user.id)) : null;
+      return finish(true, `已读取「${conv.type === 'direct' ? peer?.name || conv.name : conv.name}」最近 ${messages.length} 条消息`, {
+        data: {
+          conversationId: conv.id,
+          name: conv.type === 'direct' ? (peer?.name || conv.name) : conv.name,
+          type: conv.type,
+          encryptedNote: messages.some((m) => m.content.includes('端到端加密')),
+          messages
+        }
+      });
+    }
+    if (name === 'send_message') {
+      const result = assistantSendMessage(user, args);
+      return finish(result.ok, result.ok ? `已发送给「${result.conversationName}」` : result.error, result);
+    }
+    if (name === 'list_approvals') {
+      const scope = String(args.scope || 'todo');
+      const currentIndex = (a) => a.steps.findIndex((s) => s.status === 'current' || s.status === 'pending');
+      let list = data.approvals || [];
+      if (scope === 'todo') {
+        list = list.filter((a) => {
+          if (a.status !== 'pending') return false;
+          const idx = currentIndex(a);
+          if (idx < 0) return false;
+          return a.steps[idx].approverId === user.id || user.role === 'admin';
+        });
+      } else if (scope === 'mine') {
+        list = list.filter((a) => a.applicantId === user.id);
+      } else if (scope === 'done') {
+        list = list.filter((a) => a.steps.some((s) => s.approverId === user.id && ['approved', 'rejected'].includes(s.status)));
+      }
+      list = [...list].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, 20);
+      return finish(true, `共 ${list.length} 条审批（${scope}）`, {
+        data: {
+          approvals: list.map((a) => {
+            const idx = currentIndex(a);
+            const step = idx >= 0 ? a.steps[idx] : null;
+            return {
+              id: a.id,
+              title: a.title,
+              type: a.type,
+              status: a.status,
+              amount: a.amount,
+              reason: a.reason,
+              applicant: userById(a.applicantId)?.name || '',
+              currentStep: step ? { index: idx, name: step.name, approver: userById(step.approverId)?.name || '' } : null,
+              createdAt: a.createdAt,
+              revision: a.revision || 0
+            };
+          })
+        }
+      });
+    }
+    if (name === 'act_on_approval') {
+      const instance = assistantFindApproval(args);
+      if (!instance) return finish(false, '找不到对应审批，请先查看审批列表确认标题或 ID');
+      if (args.id && !data.approvals.some((a) => a.id === instance.id)) return finish(false, '审批不存在');
+      const action = String(args.action || 'approve');
+      if (action === 'withdraw') {
+        if (instance.applicantId !== user.id && user.role !== 'admin') return finish(false, '只能撤回自己发起的审批');
+        if (instance.status !== 'pending') return finish(false, '当前状态的审批不能撤回');
+        instance.status = 'withdrawn';
+        instance.revision = Number(instance.revision || 0) + 1;
+        instance.steps = instance.steps.map((s) => (['current', 'pending', 'waiting'].includes(s.status) ? { ...s, status: 'skipped' } : s));
+        audit(user.id, 'AI 助手撤回审批', instance.title, '');
+        store.persist();
+        broadcastApproval(instance);
+        return finish(true, `已撤回审批「${instance.title}」`, { mutated: true, data: { approval: instance } });
+      }
+      if (action === 'resubmit') {
+        if (instance.applicantId !== user.id && user.role !== 'admin') return finish(false, '只能重新提交自己发起的审批');
+        if (!['rejected', 'withdrawn'].includes(instance.status)) return finish(false, '仅已驳回或已撤回的审批可重新提交');
+        const steps = buildApprovalSteps(instance.type, instance.amount, user, [], instance.hrAction?.userId);
+        instance.steps = steps;
+        instance.status = 'pending';
+        instance.revision = Number(instance.revision || 0) + 1;
+        audit(user.id, 'AI 助手重新提交审批', instance.title, '');
+        store.persist();
+        for (const step of steps.filter((s) => s.status === 'pending')) {
+          notify(step.approverId, { type: 'approval', title: `审批重新提交：${instance.title}`, body: `${user.name}重新提交了审批`, link: `/approvals/${instance.id}` });
+        }
+        broadcastApproval(instance);
+        return finish(true, `已重新提交审批「${instance.title}」`, { mutated: true, data: { approval: instance } });
+      }
+      if (!['approve', 'reject'].includes(action)) return finish(false, 'action 仅支持 approve、reject、withdraw、resubmit');
+      if (instance.status !== 'pending') return finish(false, `审批当前状态为 ${instance.status}，不能继续处理`);
+      const index = instance.steps.findIndex((s) => s.status === 'current' || s.status === 'pending');
+      const comment = String(args.comment || 'AI 助手代为处理').slice(0, 200);
+      if (index < 0) return finish(false, '审批流程已无待处理节点');
+      const step = instance.steps[index];
+      if (step.approverId !== user.id && user.role !== 'admin') return finish(false, `当前节点属于 ${userById(step.approverId)?.name || '其他审批人'}，你无权处理`);
+      instance.revision = Number(instance.revision || 0) + 1;
+      step.status = action === 'approve' ? 'approved' : 'rejected';
+      step.comment = comment;
+      step.time = new Date().toISOString();
+      if (action === 'reject') {
+        instance.status = 'rejected';
+        instance.steps = instance.steps.map((s) => (s.status === 'waiting' ? { ...s, status: 'skipped' } : s));
+      } else {
+        const next = instance.steps[index + 1];
+        if (next) {
+          next.status = 'current';
+          notify(next.approverId, { type: 'approval', title: `审批待处理：${instance.title}`, body: `${user.name}已通过上一节点`, link: `/approvals/${instance.id}` });
+        } else {
+          instance.status = 'approved';
+          applyApprovedHrAction(instance, user, '');
+        }
+      }
+      audit(user.id, action === 'approve' ? 'AI 助手通过审批' : 'AI 助手驳回审批', instance.title, '');
+      store.persist();
+      broadcastApproval(instance);
+      if (instance.applicantId !== user.id) {
+        notify(instance.applicantId, {
+          type: 'approval',
+          title: `你的审批${instance.status === 'approved' ? '已通过' : instance.status === 'rejected' ? '被驳回' : '有进展'}`,
+          body: instance.title,
+          link: `/approvals/${instance.id}`
+        });
+      }
+      return finish(true, `已${action === 'approve' ? '通过' : '驳回'}审批「${instance.title}」`, { mutated: true, data: { approval: { id: instance.id, title: instance.title, status: instance.status, steps: instance.steps } } });
+    }
+    if (name === 'list_documents') {
+      const scope = String(args.scope || 'todo');
+      let list = visibleDocumentsFor(user);
+      if (scope === 'todo') {
+        list = list.filter((d) => {
+          if (['已退回', '已归档', '已签发'].includes(d.status)) return false;
+          const step = d.steps.find((s) => s.status === 'current' || s.status === 'waiting');
+          return step && (step.userId === user.id || user.role === 'admin');
+        });
+      } else if (scope === 'mine') {
+        list = list.filter((d) => d.authorId === user.id);
+      }
+      list = list.slice(0, 20);
+      return finish(true, `共 ${list.length} 份公文（${scope}）`, {
+        data: {
+          documents: list.map((d) => {
+            const step = d.steps.find((s) => s.status === 'current' || s.status === 'waiting');
+            return {
+              id: d.id, docNo: d.docNo, title: d.title, type: d.type, secrecy: d.secrecy, status: d.status,
+              author: userById(d.authorId)?.name || '',
+              currentStep: step ? { name: step.name, approver: userById(step.userId)?.name || '' } : null,
+              createdAt: d.createdAt
+            };
+          })
+        }
+      });
+    }
+    if (name === 'act_on_document') {
+      const doc = assistantFindDocument(args);
+      if (!doc) return finish(false, '找不到对应公文，请先查看公文列表确认标题、文号或 ID');
+      const action = String(args.action || 'approve');
+      if (action === 'resubmit') {
+        if (doc.authorId !== user.id && user.role !== 'admin') return finish(false, '只能重新提交自己拟稿的公文');
+        if (doc.status !== '已退回') return finish(false, '仅已退回的公文可重新提交');
+        const author = userById(doc.authorId);
+        if (!author) return finish(false, '拟稿人不存在');
+        doc.steps = buildDocumentSteps(doc.type, author);
+        doc.status = '拟稿';
+        doc.signature = null;
+        audit(user.id, 'AI 助手重新提交公文', doc.title, '');
+        store.persist();
+        return finish(true, `已重新提交公文「${doc.title}」`, { mutated: true, data: { document: { id: doc.id, title: doc.title, status: doc.status, steps: doc.steps } } });
+      }
+      if (!['approve', 'reject'].includes(action)) return finish(false, 'action 仅支持 approve、reject、resubmit');
+      if (['已退回', '已归档', 'completed', 'archived', 'rejected'].includes(doc.status)) return finish(false, `公文当前状态为 ${doc.status}，不能继续办理`);
+      const index = doc.steps.findIndex((s) => s.status === 'current' || s.status === 'waiting');
+      if (index < 0) return finish(false, '公文流程已结束');
+      const step = doc.steps[index];
+      if (step.userId !== user.id && user.role !== 'admin') return finish(false, `当前节点属于 ${userById(step.userId)?.name || '其他成员'}，你无权处理`);
+      if (action === 'approve' && step.name === '签发') {
+        return finish(false, '当前为「签发」节点，需要手写签名才能签发；请打开公文页面完成手写签名后再提交');
+      }
+      const comment = String(args.comment || 'AI 助手代为处理').slice(0, 200);
+      step.status = action === 'reject' ? 'rejected' : 'done';
+      step.time = new Date().toISOString();
+      step.comment = comment;
+      if (action === 'reject') {
+        doc.status = '已退回';
+      } else {
+        const next = doc.steps[index + 1];
+        if (next) {
+          next.status = 'current';
+          doc.status = next.name === '归档' ? '待归档'
+            : next.name === '签发' ? '待签发'
+              : next.name === '批办' ? '待批办'
+                : next.name === '拟办' ? '待拟办'
+                  : '流转中';
+          notify(next.userId, { type: 'document', title: `公文待处理：${doc.title}`, body: `当前节点：${next.name}`, link: `/documents/${doc.id}` });
+        } else {
+          doc.status = '已归档';
+        }
+      }
+      audit(user.id, action === 'reject' ? 'AI 助手驳回公文' : 'AI 助手流转公文', doc.title, '');
+      store.persist();
+      return finish(true, `公文「${doc.title}」已${action === 'approve' ? '流转至下一节点' : '退回'}，当前状态：${doc.status}`, {
+        mutated: true,
+        data: { document: { id: doc.id, title: doc.title, status: doc.status, currentStep: doc.steps.find((s) => s.status === 'current') || null } }
+      });
+    }
+    if (name === 'list_announcements') {
+      const list = visibleAnnouncementsFor(user)
+        .sort((a, b) => Number(b.pinned) - Number(a.pinned) || Date.parse(b.createdAt) - Date.parse(a.createdAt))
+        .slice(0, 10);
+      return finish(true, `共 ${list.length} 条公告`, {
+        data: {
+          announcements: list.map((a) => ({
+            id: a.id, title: a.title, category: a.category, scope: a.scope, pinned: a.pinned,
+            author: userById(a.authorId)?.name || '', createdAt: a.createdAt, read: a.readBy.includes(user.id),
+            summary: String(a.content || '').slice(0, 300)
+          }))
+        }
+      });
+    }
+    if (name === 'read_announcement') {
+      const key = String(args.id || args.title || args.query || '').trim();
+      const item = visibleAnnouncementsFor(user).find((a) => a.id === key || (key && a.title.includes(key)));
+      if (!item) return finish(false, '找不到对应公告');
+      if (!item.readBy.includes(user.id)) {
+        item.readBy.push(user.id);
+        store.persist();
+        audit(user.id, 'AI 助手阅读公告', item.title, '');
+      }
+      return finish(true, `已查看并标记公告「${item.title}」为已读`, {
+        mutated: true,
+        data: { id: item.id, title: item.title, content: String(item.content || '').slice(0, 3000), category: item.category, scope: item.scope, createdAt: item.createdAt }
+      });
+    }
+    if (name === 'get_friends') {
+      const friends = friendIds(user.id).map((id) => assistantBriefUser(userById(id), user)).filter(Boolean);
+      const requests = friendRequestsFor(user.id).filter((r) => r.status === 'pending').map((r) => ({
+        id: r.id,
+        direction: r.from === user.id ? 'outgoing' : 'incoming',
+        user: assistantBriefUser(userById(r.from === user.id ? r.to : r.from), user),
+        message: r.message,
+        createdAt: r.createdAt
+      }));
+      return finish(true, `好友 ${friends.length} 人，待处理申请 ${requests.length} 条`, { data: { friends, requests } });
+    }
+    if (name === 'add_friend') {
+      const target = assistantResolveUsers(user, args.name || args.userId || args.query || '')[0] || data.users.find((u) => u.id === String(args.userId || '') && u.role !== 'bot');
+      if (!target) return finish(false, '找不到该成员，请提供准确姓名或使用 search_users 查询');
+      if (friendshipOf(user.id, target.id)) return finish(true, `你们已经是好友`, { data: { target: assistantBriefUser(target, user), already: true } });
+      const message = String(args.message || `你好，我是${user.name}`).slice(0, 200);
+      const incoming = data.friendRequests.find((r) => r.from === target.id && r.to === user.id && r.status === 'pending');
+      if (incoming) {
+        incoming.status = 'accepted';
+        incoming.updatedAt = new Date().toISOString();
+        if (!friendshipOf(incoming.from, incoming.to)) {
+          data.friendships.push({ id: 'fs' + randomUUID().slice(0, 10), key: friendKey(incoming.from, incoming.to), userA: incoming.from, userB: incoming.to, createdAt: new Date().toISOString() });
+        }
+        if (Array.isArray(data.friendRemovals)) {
+          data.friendRemovals = data.friendRemovals.filter((r) => !((r.by === incoming.from && r.otherId === incoming.to) || (r.by === incoming.to && r.otherId === incoming.from)));
+        }
+        for (const [uid, otherId] of [[incoming.from, incoming.to], [incoming.to, incoming.from]]) {
+          notify(uid, { type: 'friend', title: '好友申请已通过', body: `${userById(otherId)?.name || '对方'} 已成为你的好友`, link: `/contacts?friend=${otherId}` });
+          sendFriendState(uid);
+        }
+        store.persist();
+        return finish(true, `对方已向你发出好友申请，已自动同意并与「${target.name}」成为好友`, { mutated: true, data: { target: assistantBriefUser(target, user), acceptedIncoming: true } });
+      }
+      const pending = data.friendRequests.find((r) => r.from === user.id && r.to === target.id && r.status === 'pending');
+      if (pending) return finish(true, `已向「${target.name}」发送过好友申请，等待对方确认`, { data: { requestId: pending.id } });
+      const request = {
+        id: 'fr' + randomUUID().slice(0, 10),
+        from: user.id,
+        to: target.id,
+        message,
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+      data.friendRequests.unshift(request);
+      notify(target.id, { type: 'friend', title: `新的好友申请：${user.name}`, body: message, link: `/contacts?friends=requests&request=${encodeURIComponent(request.id)}` });
+      store.persist();
+      sendFriendState(user.id);
+      sendFriendState(target.id);
+      return finish(true, `已向「${target.name}」发送好友申请`, { mutated: true, data: { requestId: request.id, target: assistantBriefUser(target, user) } });
+    }
+    if (name === 'respond_friend_request') {
+      const action = args.action === 'reject' ? 'reject' : 'accept';
+      const incoming = friendRequestsFor(user.id).filter((r) => r.from !== user.id && r.status === 'pending')
+        .find((r) => (args.requestId && r.id === String(args.requestId)) || (args.name && (userById(r.from)?.name || '').includes(String(args.name))));
+      if (!incoming) return finish(false, '找不到待处理的好友申请，请先使用 get_friends 查看申请列表');
+      incoming.status = action === 'accept' ? 'accepted' : 'rejected';
+      incoming.updatedAt = new Date().toISOString();
+      if (action === 'accept') {
+        if (!friendshipOf(incoming.from, incoming.to)) {
+          data.friendships.push({ id: 'fs' + randomUUID().slice(0, 10), key: friendKey(incoming.from, incoming.to), userA: incoming.from, userB: incoming.to, createdAt: new Date().toISOString() });
+        }
+        if (Array.isArray(data.friendRemovals)) {
+          data.friendRemovals = data.friendRemovals.filter((r) => !((r.by === incoming.from && r.otherId === incoming.to) || (r.by === incoming.to && r.otherId === incoming.from)));
+        }
+        for (const [uid, otherId] of [[incoming.from, incoming.to], [incoming.to, incoming.from]]) {
+          notify(uid, { type: 'friend', title: '好友申请已通过', body: `${userById(otherId)?.name || '对方'} 已成为你的好友`, link: `/contacts?friend=${otherId}` });
+          sendFriendState(uid);
+        }
+      } else {
+        store.persist();
+        sendFriendState(incoming.from);
+        sendFriendState(incoming.to);
+        return finish(true, `已拒绝「${userById(incoming.from)?.name || '对方'}」的好友申请`, { mutated: true });
+      }
+      store.persist();
+      return finish(true, `已同意「${userById(incoming.from)?.name || '对方'}」的好友申请，现在可以发消息了`, { mutated: true, data: { friend: assistantBriefUser(userById(incoming.from), user) } });
+    }
+    if (name === 'manage_block') {
+      const action = String(args.action || 'list');
+      if (action === 'list') {
+        const ids = publicBlockList(user.id);
+        return finish(true, `黑名单共 ${ids.length} 人`, { data: { users: ids.map((id) => assistantBriefUser(userById(id), user)).filter(Boolean) } });
+      }
+      const target = assistantResolveUsers(user, args.name || args.userId || args.query || '')[0] || data.users.find((u) => u.id === String(args.userId || ''));
+      if (!target) return finish(false, '找不到该成员');
+      if (action === 'block') {
+        const list = blocksList();
+        if (!list.some((b) => b.blockerId === user.id && b.blockedId === target.id)) {
+          list.push({ blockerId: user.id, blockedId: target.id, createdAt: new Date().toISOString() });
+          audit(user.id, 'AI 助手拉黑成员', target.name, '');
+          store.persist();
+        }
+        return finish(true, `已拉黑「${target.name}」`, { mutated: true });
+      }
+      if (action === 'unblock') {
+        data.blocks = blocksList().filter((b) => !(b.blockerId === user.id && b.blockedId === target.id));
+        store.persist();
+        audit(user.id, 'AI 助手解除拉黑', target.name, '');
+        return finish(true, `已解除对「${target.name}」的拉黑`, { mutated: true });
+      }
+      return finish(false, 'action 仅支持 list、block、unblock');
+    }
+    if (name === 'get_attendance') {
+      const records = data.attendance.filter((a) => a.userId === user.id).sort((a, b) => b.date.localeCompare(a.date)).slice(0, Number(args.limit) || 10);
+      const today = records.find((r) => r.date === dateKey()) || null;
+      return finish(true, '已读取考勤记录', { data: { today, records } });
+    }
+    if (name === 'clock_attendance') {
+      const result = assistantClock(user, args);
+      return finish(result.ok, result.ok ? `${args.type === 'out' ? '下班' : '上班'}打卡成功（${result.record?.[args.type === 'out' ? 'clockOut' : 'clockIn'] || ''}${result.duplicate ? '，已打过卡' : ''}）` : result.error, { ...result, mutated: result.ok });
+    }
+    if (name === 'correct_attendance') {
+      const result = assistantCorrectAttendance(user, args);
+      return finish(result.ok, result.ok ? `已为 ${result.record?.date} 补${args.type === 'out' || args.kind === 'out' ? '下班' : '上班'}卡` : result.error, { ...result, mutated: result.ok });
+    }
+    if (name === 'list_todos') {
+      const list = data.todos.filter((t) => t.ownerId === user.id && (args.includeDone ? true : !t.done)).slice(0, 30);
+      return finish(true, `共 ${list.length} 条待办`, { data: { todos: list } });
+    }
+    if (name === 'create_todo') {
+      const title = String(args.title || '').trim();
+      if (!title) return finish(false, '待办内容不能为空');
+      const todo = {
+        id: 't' + randomUUID().slice(0, 8),
+        title: title.slice(0, 200),
+        done: false,
+        due: args.due && Number.isFinite(Date.parse(args.due)) ? new Date(args.due).toISOString() : new Date().toISOString(),
+        ownerId: user.id,
+        priority: ['high', 'medium', 'low'].includes(args.priority) ? args.priority : 'medium',
+        related: String(args.related || 'AI 助手').slice(0, 40)
+      };
+      data.todos.unshift(todo);
+      store.persist();
+      return finish(true, `已创建待办「${todo.title}」`, { mutated: true, data: { todo } });
+    }
+    if (name === 'toggle_todo') {
+      const todo = data.todos.find((t) => t.ownerId === user.id && (t.id === String(args.id || '') || (args.title && t.title.includes(String(args.title)))));
+      if (!todo) return finish(false, '找不到该待办');
+      todo.done = typeof args.done === 'boolean' ? args.done : !todo.done;
+      store.persist();
+      return finish(true, `待办「${todo.title}」已标记为${todo.done ? '完成' : '未完成'}`, { mutated: true, data: { todo } });
+    }
+    if (name === 'list_events') {
+      const from = args.from && Number.isFinite(Date.parse(args.from)) ? Date.parse(args.from) : Date.now() - 86400000;
+      const to = args.to && Number.isFinite(Date.parse(args.to)) ? Date.parse(args.to) : Date.now() + 30 * 86400000;
+      const list = data.events
+        .filter((e) => e.ownerId === user.id || (e.attendees || []).includes(user.id))
+        .filter((e) => { const t = Date.parse(e.start); return t >= from && t <= to; })
+        .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
+        .slice(0, 30);
+      return finish(true, `共 ${list.length} 条日程`, { data: { events: list } });
+    }
+    if (name === 'create_event') {
+      if (!String(args.title || '').trim() || !args.start || !Number.isFinite(Date.parse(args.start))) return finish(false, '请提供日程标题与有效开始时间');
+      const start = new Date(args.start);
+      const duration = Math.max(15, Number(args.duration) || 60);
+      const event = {
+        id: 'e' + randomUUID().slice(0, 8),
+        title: String(args.title).trim().slice(0, 160),
+        start: start.toISOString(),
+        end: new Date(start.getTime() + duration * 60000).toISOString(),
+        location: String(args.location || '').slice(0, 160),
+        ownerId: user.id,
+        attendees: [user.id, ...(Array.isArray(args.attendees) ? args.attendees : []).filter((id) => userById(id))],
+        type: '日程'
+      };
+      data.events.push(event);
+      store.persist();
+      return finish(true, `已创建日程「${event.title}」`, { mutated: true, data: { event } });
+    }
+    if (name === 'call_user') {
+      const target = assistantResolveUsers(user, args.name || args.userId || args.query || '')[0] || data.users.find((u) => u.id === String(args.userId || '') && u.role !== 'bot');
+      if (!target) return finish(false, '找不到要通话的成员');
+      if (target.id === user.id) return finish(false, '不能给自己打电话');
+      const mode = args.mode === 'video' ? 'video' : 'audio';
+      return finish(true, `正在通过客户端呼叫「${target.name}」（${mode === 'video' ? '视频' : '语音'}通话）`, {
+        clientAction: { type: 'start_call', peerId: target.id, peerName: target.name, mode }
+      });
+    }
+    if (name === 'clear_cache') {
+      return finish(true, '已通知客户端清理本机临时缓存', { clientAction: { type: 'clear_cache' } });
+    }
+    if (name === 'open_page') {
+      const page = String(args.page || args.route || '').trim();
+      const allowed = ['attendance', 'approvals', 'documents', 'announcements', 'notifications', 'meetings', 'calendar', 'settings', 'chat', 'contacts', 'workbench', 'profile', 'help', 'tools', 'drive', 'moments'];
+      if (!allowed.includes(page)) return finish(false, `不支持的页面：${page}`);
+      return finish(true, `已打开「${page}」页面`, { clientAction: { type: 'open_page', page } });
+    }
+    if (name === 'get_user_detail') {
+      const target = assistantResolveUsers(user, args.name || args.userId || args.query || '')[0] ||
+        data.users.find((u) => u.id === String(args.userId || '') && u.role !== 'bot');
+      if (!target) return finish(false, '找不到该成员');
+      const profile = publicUser(target, user);
+      const today = dateKey();
+      const att = data.attendance.find((a) => a.userId === target.id && a.date === today);
+      return finish(true, `已读取「${target.name}」的资料`, {
+        data: {
+          id: profile.id,
+          name: profile.name,
+          role: profile.role,
+          title: profile.title,
+          dept: deptNameOf(profile.deptId),
+          employeeNo: profile.employeeNo,
+          phone: profile.phone,
+          email: profile.email,
+          online: Boolean(profile.online),
+          status: profile.status,
+          joinDate: profile.joinDate,
+          isFriend: friendshipOf(user.id, target.id),
+          todayAttendance: att || null
+        }
+      });
+    }
+    if (name === 'list_departments') {
+      const list = data.departments.map((d) => ({
+        id: d.id,
+        name: d.name,
+        parentId: d.parentId || null,
+        leader: userById(d.leaderId)?.name || '',
+        memberCount: data.users.filter((u) => u.role !== 'bot' && u.deptId === d.id && (u.status || 'active') !== 'frozen').length
+      }));
+      return finish(true, `共 ${list.length} 个部门`, { data: { departments: list } });
+    }
+    if (name === 'list_meetings') {
+      const now = Date.now();
+      const list = data.meetings
+        .filter((m) => meetingVisibleTo(m, user))
+        .filter((m) => args.all ? true : m.status !== 'ended' && new Date(m.start).getTime() >= now - 30 * 60000)
+        .sort((a, b) => new Date(a.start) - new Date(b.start))
+        .slice(0, 15)
+        .map((m) => ({
+          id: m.id,
+          title: m.title,
+          start: m.start,
+          duration: m.duration || 30,
+          host: userById(m.hostId)?.name || '',
+          roomCode: m.roomCode,
+          status: m.status,
+          kind: m.kind || 'meeting',
+          participantsCount: (m.participants || []).length
+        }));
+      return finish(true, `共 ${list.length} 场会议`, { data: { meetings: list } });
+    }
+    if (name === 'list_drive') {
+      const q = String(args.query || args.keyword || '').trim().toLowerCase();
+      const list = visibleDriveFor(user)
+        .filter((item) => !q || String(item.name || '').toLowerCase().includes(q))
+        .slice(0, Math.min(50, Number(args.limit) || 20))
+        .map((item) => ({
+          id: item.id,
+          name: item.name,
+          type: item.type,
+          ext: item.ext || null,
+          size: item.size || 0,
+          owner: userById(item.ownerId)?.name || '',
+          updatedAt: item.updatedAt || item.createdAt || null,
+          visibility: item.visibility || 'enterprise'
+        }));
+      return finish(true, `找到 ${list.length} 个云盘项目`, { data: { items: list } });
+    }
+    if (name === 'create_approval') {
+      const title = String(args.title || '').trim();
+      if (!title) return finish(false, '请提供审批标题');
+      const type = String(args.type || '通用').trim().slice(0, 20);
+      let approvalAmount = null;
+      if (args.amount !== undefined && args.amount !== null && args.amount !== '') {
+        approvalAmount = Number(args.amount);
+        if (!Number.isFinite(approvalAmount) || approvalAmount < 0) return finish(false, '审批金额必须是有效的非负数字');
+      }
+      const rawApprovers = Array.isArray(args.approverNames)
+        ? args.approverNames
+        : (typeof args.approverNames === 'string' ? args.approverNames.split(/[,，、\s]+/) : []);
+      const requestedIds = [...new Set(rawApprovers.map((n) => assistantResolveUsers(user, String(n).trim())[0]?.id).filter(Boolean))];
+      const steps = buildApprovalSteps(type, approvalAmount, user, requestedIds, null);
+      const instance = {
+        id: 'a' + randomUUID().slice(0, 8),
+        title: title.slice(0, 120),
+        type,
+        applicantId: user.id,
+        amount: approvalAmount,
+        reason: String(args.reason || '').slice(0, 500),
+        status: 'pending',
+        revision: 0,
+        steps,
+        createdAt: new Date().toISOString(),
+        form: { 申请人: user.name, 部门: deptNameOf(user.deptId) || '', 说明: String(args.reason || '').slice(0, 500) },
+        hrAction: null
+      };
+      data.approvals.unshift(instance);
+      store.persist();
+      for (const step of steps.filter((s) => s.status === 'pending')) {
+        notify(step.approverId, { type: 'approval', title: `${user.name}提交了${type}审批`, body: instance.title, link: `/approvals/${instance.id}` });
+      }
+      audit(user.id, 'AI 助手发起审批', instance.title, '');
+      broadcastApproval(instance);
+      const first = steps[0];
+      return finish(true, `已发起审批「${instance.title}」，当前审批人：${first ? (userById(first.approverId)?.name || first.name) : '无'}`, {
+        mutated: true,
+        data: { approval: instance }
+      });
+    }
+    if (name === 'request_location') {
+      if (user.role !== 'admin') return finish(false, '仅管理员可使用远程定位');
+      const target = assistantResolveUsers(user, args.name || args.userId || args.query || '')[0] ||
+        data.users.find((u) => u.id === String(args.userId || '') && u.role !== 'bot');
+      if (!target) return finish(false, '找不到要定位的成员，请先用 search_users 确认');
+      if (target.id === user.id) return finish(false, '不能对自己发起远程定位');
+      const request = createLocationRequest(user, target, args.note || '', '');
+      const online = Boolean(sockets.has(target.id) || target.online);
+      return finish(true, `已向「${target.name}」发起定位请求（${online ? '对方在线，将立即上报位置' : '对方当前离线，将在上线后第一时间上报'}）`, {
+        mutated: true,
+        data: { requestId: request.id, target: assistantBriefUser(target, user), online, status: 'pending' }
+      });
+    }
+    if (name === 'get_location') {
+      if (user.role !== 'admin') return finish(false, '仅管理员可查看远程定位');
+      const target = assistantResolveUsers(user, args.name || args.userId || args.query || '')[0] ||
+        data.users.find((u) => u.id === String(args.userId || '') && u.role !== 'bot');
+      if (!target) return finish(false, '找不到该成员，请先用 search_users 确认');
+      const location = data.locations[target.id] || null;
+      const requests = data.locationRequests.filter((r) => r.targetId === target.id).slice(0, 5).map(publicLocationRequest);
+      return finish(true, location ? `已读取「${target.name}」最近一次上报的位置` : `暂无「${target.name}」的位置上报记录，可先发起定位`, {
+        data: {
+          target: assistantBriefUser(target, user),
+          online: Boolean(sockets.has(target.id) || target.online),
+          location,
+          requests
+        }
+      });
+    }
+    if (name === 'admin_stats') {
+      if (!['admin', 'exec'].includes(user.role)) return finish(false, '仅管理员或高管可查看管理统计');
+      const stats = {
+        users: data.users.filter((u) => u.role !== 'bot').length,
+        departments: data.departments.length,
+        conversations: data.conversations.length,
+        groups: data.conversations.filter((c) => c.type === 'group').length,
+        messages: data.messages.length,
+        pendingApprovals: data.approvals.filter((a) => a.status === 'pending').length,
+        pendingDocuments: data.documents.filter((d) => !['已签发', '已归档'].includes(d.status)).length,
+        online: data.users.filter((u) => u.online && u.role !== 'bot').length,
+        audit: data.auditLogs.length
+      };
+      return finish(true, '已读取管理统计', { data: { stats } });
+    }
+    if (name === 'admin_list_audit') {
+      if (user.role !== 'admin') return finish(false, '仅管理员可查看审计日志');
+      const q = String(args.query || args.q || '').trim().toLowerCase();
+      const limit = Math.min(50, Math.max(1, Number(args.limit) || 20));
+      const logs = data.auditLogs
+        .filter((a) => !q || String(a.action || '').toLowerCase().includes(q) || String(a.target || '').toLowerCase().includes(q))
+        .slice(0, limit)
+        .map((a) => ({
+          id: a.id,
+          user: userById(a.userId)?.name || a.userId,
+          action: a.action,
+          target: a.target,
+          ip: a.ip,
+          createdAt: a.createdAt
+        }));
+      return finish(true, `读取到 ${logs.length} 条审计记录`, { data: { logs } });
+    }
+    if (name === 'admin_update_user') {
+      if (user.role !== 'admin') return finish(false, '仅管理员可修改成员');
+      const target = assistantResolveUsers(user, args.name || args.userId || args.query || '')[0] ||
+        data.users.find((u) => u.id === String(args.userId || '') && u.role !== 'bot');
+      if (!target) return finish(false, '找不到要修改的成员，请先用 search_users 确认');
+      const changes = [];
+      if (args.role !== undefined) {
+        if (!['employee', 'manager', 'exec', 'admin'].includes(String(args.role))) return finish(false, '角色只能是 employee、manager、exec、admin');
+        if (target.id === user.id && args.role !== 'admin') return finish(false, '不能降级当前管理员自己');
+        target.role = String(args.role);
+        changes.push(`角色→${target.role}`);
+      }
+      if (typeof args.title === 'string' && args.title.trim()) {
+        target.title = args.title.trim().slice(0, 80);
+        changes.push(`职位→${target.title}`);
+      }
+      if (args.deptId !== undefined || args.deptName !== undefined || args.dept !== undefined) {
+        const key = String(args.deptId || args.deptName || args.dept || '').trim();
+        const dept = data.departments.find((d) => d.id === key || d.name === key || d.name.includes(key));
+        if (!dept) return finish(false, '部门不存在');
+        target.deptId = dept.id;
+        changes.push(`部门→${dept.name}`);
+      }
+      if (args.status !== undefined) {
+        if (!['active', 'frozen'].includes(String(args.status))) return finish(false, '状态只能是 active 或 frozen');
+        if (target.id === user.id && args.status === 'frozen') return finish(false, '不能冻结当前管理员自己');
+        target.status = String(args.status);
+        if (target.status === 'frozen') {
+          target.freezeReason = String(args.reason || '管理员操作').slice(0, 200);
+          target.frozenAt = new Date().toISOString();
+        } else {
+          delete target.freezeReason;
+          delete target.frozenAt;
+          delete target.frozenUntil;
+          delete target.freezeDept;
+        }
+        changes.push(target.status === 'frozen' ? '冻结账号' : '恢复在职');
+        sendToUsers([target.id], { type: 'account:status', status: target.status, frozen: target.status === 'frozen', freezeReason: target.freezeReason || null });
+      }
+      if (!changes.length) return finish(false, '没有提供要修改的字段（role / title / dept / status）');
+      audit(user.id, 'AI 助手修改成员', `${target.name} · ${changes.join('、')}`, '');
+      store.persist();
+      return finish(true, `已更新「${target.name}」：${changes.join('、')}`, {
+        mutated: true,
+        data: { user: assistantBriefUser(target, user) }
+      });
+    }
+    return finish(false, `未知工具：${name}`);
+  } catch (error) {
+    return finish(false, `执行失败：${error.message || '未知错误'}`);
+  }
+}
+
+const ASSISTANT_TOOLS = [
+  { type: 'function', function: { name: 'search_users', description: '按姓名、用户名、工号或手机号搜索组织成员，返回成员ID、姓名、职位、部门与好友关系。', parameters: { type: 'object', properties: { query: { type: 'string', description: '姓名/用户名/工号/手机号' } }, required: ['query'] } } },
+  { type: 'function', function: { name: 'get_my_overview', description: '读取当前用户的个人资料、今日考勤、待办、待审批、待办公文、今日日程、即将开始的会议与未读通知数。', parameters: { type: 'object', properties: {} } } },
+  { type: 'function', function: { name: 'list_conversations', description: '读取当前用户的会话列表、未读数与最后一条消息摘要。', parameters: { type: 'object', properties: {} } } },
+  { type: 'function', function: { name: 'get_chat_history', description: '读取与某人单聊或某个群聊的历史消息，用于总结聊天记录。可按 conversationId、peerName（对方姓名）或 groupName（群名）指定。', parameters: { type: 'object', properties: { conversationId: { type: 'string' }, peerName: { type: 'string' }, groupName: { type: 'string' }, limit: { type: 'integer', description: '读取最近多少条，默认50，最大120' } } } } },
+  { type: 'function', function: { name: 'send_message', description: '以当前用户身份向某人或某个会话发送文本消息。必须明确接收人；如果对方不是好友会返回错误，可先发送好友申请。', parameters: { type: 'object', properties: { toName: { type: 'string', description: '接收人姓名' }, conversationId: { type: 'string' }, groupName: { type: 'string' }, text: { type: 'string', description: '消息内容' } }, required: ['text'] } } },
+  { type: 'function', function: { name: 'list_approvals', description: '查询审批列表。scope: todo=待我审批，mine=我发起的，done=我已处理，all=全部。', parameters: { type: 'object', properties: { scope: { type: 'string', enum: ['todo', 'mine', 'done', 'all'] } } } } },
+  { type: 'function', function: { name: 'act_on_approval', description: '处理审批：同意 approve、驳回 reject、撤回 withdraw（仅本人待审批）、重新提交 resubmit（仅本人已驳回/已撤回）。可用 id 或标题 title 定位。', parameters: { type: 'object', properties: { id: { type: 'string' }, title: { type: 'string' }, action: { type: 'string', enum: ['approve', 'reject', 'withdraw', 'resubmit'] }, comment: { type: 'string' } }, required: ['action'] } } },
+  { type: 'function', function: { name: 'list_documents', description: '查询公文列表。scope: todo=待我处理，mine=我拟稿的，all=全部。', parameters: { type: 'object', properties: { scope: { type: 'string', enum: ['todo', 'mine', 'all'] } } } } },
+  { type: 'function', function: { name: 'act_on_document', description: '流转公文：approve 通过当前节点、reject 退回、resubmit 退回后重新提交。可用 id、docNo 或标题定位。签发节点需手写签名，工具会提示无法自动代签。', parameters: { type: 'object', properties: { id: { type: 'string' }, docNo: { type: 'string' }, title: { type: 'string' }, action: { type: 'string', enum: ['approve', 'reject', 'resubmit'] }, comment: { type: 'string' } }, required: ['action'] } } },
+  { type: 'function', function: { name: 'list_announcements', description: '查询最新公告列表（标题、分类、范围、摘要、是否已读）。', parameters: { type: 'object', properties: {} } } },
+  { type: 'function', function: { name: 'read_announcement', description: '查看某条公告全文并标记为已读，可按 id 或标题标题关键词指定。', parameters: { type: 'object', properties: { id: { type: 'string' }, title: { type: 'string' } } } } },
+  { type: 'function', function: { name: 'get_friends', description: '读取当前用户的好友列表与待处理好友申请。', parameters: { type: 'object', properties: {} } } },
+  { type: 'function', function: { name: 'add_friend', description: '向指定成员发送好友申请；若对方已向当前用户发过申请，会自动同意并成为好友。', parameters: { type: 'object', properties: { name: { type: 'string', description: '成员姓名' }, userId: { type: 'string' }, message: { type: 'string' } } } } },
+  { type: 'function', function: { name: 'respond_friend_request', description: '同意或拒绝收到的好友申请。可用 requestId 或申请人姓名 name 指定。', parameters: { type: 'object', properties: { requestId: { type: 'string' }, name: { type: 'string' }, action: { type: 'string', enum: ['accept', 'reject'] } }, required: ['action'] } } },
+  { type: 'function', function: { name: 'manage_block', description: '查看/拉黑/解除拉黑成员。action: list、block、unblock。', parameters: { type: 'object', properties: { action: { type: 'string', enum: ['list', 'block', 'unblock'] }, name: { type: 'string' }, userId: { type: 'string' } }, required: ['action'] } } },
+  { type: 'function', function: { name: 'get_attendance', description: '读取当前用户今日与最近考勤记录。', parameters: { type: 'object', properties: { limit: { type: 'integer' } } } } },
+  { type: 'function', function: { name: 'clock_attendance', description: '为当前用户执行考勤打卡：type=in 上班卡，type=out 下班卡。', parameters: { type: 'object', properties: { type: { type: 'string', enum: ['in', 'out'] }, location: { type: 'string' } }, required: ['type'] } } },
+  { type: 'function', function: { name: 'correct_attendance', description: '考勤补卡：为当前用户指定日期补上班卡或下班卡。date 格式 YYYY-MM-DD，type=in/out，time 格式 HH:MM，reason 为补卡原因。', parameters: { type: 'object', properties: { date: { type: 'string' }, type: { type: 'string', enum: ['in', 'out'] }, time: { type: 'string' }, reason: { type: 'string' } }, required: ['date', 'type', 'time'] } } },
+  { type: 'function', function: { name: 'list_todos', description: '读取当前用户的待办事项。', parameters: { type: 'object', properties: { includeDone: { type: 'boolean' } } } } },
+  { type: 'function', function: { name: 'create_todo', description: '创建待办事项。priority: high/medium/low，due 为 ISO 时间。', parameters: { type: 'object', properties: { title: { type: 'string' }, due: { type: 'string' }, priority: { type: 'string', enum: ['high', 'medium', 'low'] }, related: { type: 'string' } }, required: ['title'] } } },
+  { type: 'function', function: { name: 'toggle_todo', description: '将待办标记为完成或重新打开。', parameters: { type: 'object', properties: { id: { type: 'string' }, title: { type: 'string' }, done: { type: 'boolean' } } } } },
+  { type: 'function', function: { name: 'list_events', description: '读取当前用户相关日程（未来30天或指定时间范围）。', parameters: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } } } },
+  { type: 'function', function: { name: 'create_event', description: '创建日程。start 为 ISO 时间，duration 为分钟，attendees 为成员ID数组。', parameters: { type: 'object', properties: { title: { type: 'string' }, start: { type: 'string' }, duration: { type: 'integer' }, location: { type: 'string' }, attendees: { type: 'array', items: { type: 'string' } } }, required: ['title', 'start'] } } },
+  { type: 'function', function: { name: 'call_user', description: '让客户端立即呼叫指定成员（语音或视频）。mode: audio/video。', parameters: { type: 'object', properties: { name: { type: 'string' }, userId: { type: 'string' }, mode: { type: 'string', enum: ['audio', 'video'] } } } } },
+  { type: 'function', function: { name: 'clear_cache', description: '让客户端清理本机临时缓存（下载、语音、图片缓存等）。', parameters: { type: 'object', properties: {} } } },
+  { type: 'function', function: { name: 'open_page', description: '让客户端打开指定页面：attendance/approvals/documents/announcements/notifications/meetings/calendar/settings/chat/contacts/workbench/help/tools/drive/moments。', parameters: { type: 'object', properties: { page: { type: 'string' } }, required: ['page'] } } },
+  { type: 'function', function: { name: 'get_user_detail', description: '读取指定成员的详细资料：职位、部门、角色、工号、在线状态、手机号（按权限脱敏）、邮箱、入职日期、今日考勤与好友关系。', parameters: { type: 'object', properties: { name: { type: 'string' }, userId: { type: 'string' }, query: { type: 'string' } } } } },
+  { type: 'function', function: { name: 'list_departments', description: '读取组织架构的所有部门列表、负责人和成员数量。', parameters: { type: 'object', properties: {} } } },
+  { type: 'function', function: { name: 'list_meetings', description: '读取当前用户可见的会议列表（默认未结束/即将开始的会议，all=true 查看全部）。', parameters: { type: 'object', properties: { all: { type: 'boolean' } } } } },
+  { type: 'function', function: { name: 'list_drive', description: '搜索或列出当前用户可访问的云盘文件与文件夹，可按 query 关键词过滤。', parameters: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'integer' } } } } },
+  { type: 'function', function: { name: 'create_approval', description: '以当前用户名义发起一条审批。type 可为 请假/报销/采购/出差/用印/合同/通用/人事 等；amount 为金额（可选）；approverNames 可指定审批人姓名数组（可选）；revision 说明原因。', parameters: { type: 'object', properties: { title: { type: 'string' }, type: { type: 'string' }, reason: { type: 'string' }, amount: { type: 'number' }, approverNames: { type: 'array', items: { type: 'string' } } }, required: ['title', 'type'] } } },
+  { type: 'function', function: { name: 'request_location', description: '【管理员】向指定成员发起远程定位请求。对方在线会立即上报，离线则在其上线后第一时间自动上报；返回 requestId 与在线状态。可按姓名 name 或 userId 指定成员。', parameters: { type: 'object', properties: { name: { type: 'string' }, userId: { type: 'string' }, query: { type: 'string' }, note: { type: 'string' } } } } },
+  { type: 'function', function: { name: 'get_location', description: '【管理员】查看指定成员最近一次上报的远程定位结果（经纬度、地址、精度、电量、WiFi、手机状态等）以及近期定位请求记录。', parameters: { type: 'object', properties: { name: { type: 'string' }, userId: { type: 'string' }, query: { type: 'string' } } } } },
+  { type: 'function', function: { name: 'admin_stats', description: '【管理员/高管】读取管理后台统计：成员数、部门数、会话数、消息数、待审批、待办公文、在线人数、审计数量。', parameters: { type: 'object', properties: {} } } },
+  { type: 'function', function: { name: 'admin_list_audit', description: '【管理员】查询审计日志，可按 query 关键词过滤操作或对象，limit 默认20最大50。', parameters: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'integer' } } } } },
+  {
+    type: 'function',
+    function: {
+      name: 'admin_update_user',
+      description: '【管理员】修改成员信息：role（employee/manager/exec/admin）、title 职位、dept/deptName/deptId 部门、status（active/frozen）冻结或恢复账号、reason 原因。',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          userId: { type: 'string' },
+          query: { type: 'string' },
+          role: { type: 'string', enum: ['employee', 'manager', 'exec', 'admin'] },
+          title: { type: 'string' },
+          dept: { type: 'string' },
+          deptName: { type: 'string' },
+          deptId: { type: 'string' },
+          status: { type: 'string', enum: ['active', 'frozen'] },
+          reason: { type: 'string' }
+        }
+      }
+    }
+  }
+];
+
+async function assistantChatCompletion(baseUrl, apiKey, model, messages, options = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs || 60000);
+  try {
+    const body = {
+      model,
+      messages,
+      temperature: options.temperature ?? 0.2,
+      max_completion_tokens: options.maxTokens ?? 1600,
+      chat_template_kwargs: { enable_thinking: false }
+    };
+    if (options.tools) {
+      body.tools = options.tools;
+      body.tool_choice = 'auto';
+    }
+    const response = await fetch(`${baseUrl.replace(/\/$/, '')}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new Error(`LLM_HTTP_${response.status}${text ? `:${text.slice(0, 200)}` : ''}`);
+    }
+    const payload = await response.json();
+    return payload?.choices?.[0]?.message || {};
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** OpenAI 兼容流式补全：逐段回调 delta，同时聚合完整正文与工具调用，兼容不支持 SSE 的服务端。 */
+async function assistantChatCompletionStream(baseUrl, apiKey, model, messages, options = {}, onDelta = null) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs || 60000);
+  try {
+    const body = {
+      model,
+      messages,
+      temperature: options.temperature ?? 0.25,
+      max_completion_tokens: options.maxTokens ?? 3000,
+      chat_template_kwargs: { enable_thinking: false },
+      stream: true
+    };
+    if (options.tools) {
+      body.tools = options.tools;
+      body.tool_choice = 'auto';
+    }
+    const response = await fetch(`${baseUrl.replace(/\/$/, '')}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream, application/json',
+        Authorization: `Bearer ${apiKey}`
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new Error(`LLM_HTTP_${response.status}${text ? `:${text.slice(0, 200)}` : ''}`);
+    }
+    const contentType = String(response.headers.get('content-type') || '');
+    if (!response.body || (!contentType.includes('text/event-stream') && !contentType.includes('ndjson'))) {
+      const payload = await response.json();
+      const msg = payload?.choices?.[0]?.message || {};
+      if (msg.content && typeof onDelta === 'function') onDelta(String(msg.content));
+      return msg;
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let fullContent = '';
+    const toolMap = new Map();
+    const consumeLine = (rawLine) => {
+      const line = rawLine.replace(/\r$/, '').trim();
+      if (!line.startsWith('data:')) return;
+      const data = line.slice(5).trim();
+      if (!data || data === '[DONE]') return;
+      let payload;
+      try {
+        payload = JSON.parse(data);
+      } catch {
+        return;
+      }
+      const delta = payload?.choices?.[0]?.delta || payload?.choices?.[0]?.message || {};
+      if (typeof delta.content === 'string' && delta.content) {
+        fullContent += delta.content;
+        if (typeof onDelta === 'function') onDelta(delta.content);
+      }
+      if (Array.isArray(delta.tool_calls)) {
+        for (const part of delta.tool_calls) {
+          const idx = Number.isInteger(part.index) ? part.index : (part.id ? toolMap.size : 0);
+          const existing = toolMap.get(idx) || { id: '', type: 'function', function: { name: '', arguments: '' } };
+          if (part.id) existing.id = part.id;
+          if (part.type) existing.type = part.type;
+          if (part.function) {
+            if (part.function.name) existing.function.name += part.function.name;
+            if (part.function.arguments) existing.function.arguments += part.function.arguments;
+          }
+          toolMap.set(idx, existing);
+        }
+      }
+    };
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 1);
+        consumeLine(line);
+      }
+    }
+    if (buffer.trim()) consumeLine(buffer);
+    const toolCalls = [...toolMap.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([idx, tc]) => ({
+        id: tc.id || `call_${idx}`,
+        type: 'function',
+        function: { name: tc.function.name, arguments: tc.function.arguments || '{}' }
+      }))
+      .filter((tc) => tc.function.name);
+    return {
+      role: 'assistant',
+      content: fullContent,
+      ...(toolCalls.length ? { tool_calls: toolCalls } : {})
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function assistantBuildSystemPrompt(user, localContext, extraOverview, userText = '') {
+  const nowText = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: 'long', day: 'numeric', weekday: 'long',
+    hour: '2-digit', minute: '2-digit', hour12: false
+  }).format(new Date());
+  const profile = publicUser(user, user);
+  const today = dateKey();
+  const attendance = data.attendance.find((a) => a.userId === user.id && a.date === today);
+  // 官网知识块较长：仅当用户在问官网/协会/加入/新闻等相关内容时注入，减少无关请求的上下文长度与延迟
+  const wantsSite = /(维科生态|WEPO|wepo2021|官网|协会|加入|会员|新闻|联系方式|项目|组织|志愿者|活动)/i.test(String(userText || ''));
+  return [
+    '你是 WEPO 维科办公的智能 Agent 助手「维科 AI」，为当前登录用户提供查询、分析与代办能力。你可以通过服务端工具读取并操作该用户的办公数据，并在权限范围内自主规划多步骤任务、连续调用工具直到完成（搜索/总结/发消息/审批/考勤/日程/待办/云盘/公文/好友/远程定位/管理统计等）；遇到复杂需求先拆解再执行，不要编造未查询到的信息。',
+    '工作规则：',
+    '1. 涉及查询/操作业务数据时必须先调用工具获取真实数据，再根据结果回复，不能编造；跨工具任务连续调用直到完成。',
+    '2. 用户明确要求执行操作（审批通过/驳回/撤回、发消息、加好友、打卡、补卡、处理公文、打电话、清理缓存、发起审批等）时，直接调用工具执行，并在回复中说明结果与关键细节。',
+    '3. 涉及发给他人（send_message）、打电话、加好友、拉黑、驳回/撤回等动作，必须确认用户明确指定了对象；对象不唯一时先调用 search_users 或 list_conversations 请用户确认，不要猜测。',
+    '4. 端到端加密聊天记录在服务端工具中只能读到占位，请使用【最近聊天明文上下文】中的内容进行总结；若仍无内容，如实说明并建议到对应会话查看。',
+    '5. 当前用户若为管理员（role=admin），可使用管理员工具：远程定位（request_location / get_location）、管理统计、审计日志、成员角色/部门/职位/冻结状态等；仅在用户明确要求时执行管理操作。',
+    '6. 输出使用规范 Markdown：标题（#/##/###）、加粗、有序/无序列表、表格、引用块、行内代码与 ``` 代码块；步骤用编号列表，信息多用表格或分点。不要输出原始 JSON 或工具调用过程。',
+    '7. 使用用户的语言回复（默认简体中文），自然、专业、简洁：简单问题直接回答，复杂任务给出结论、依据与下一步，可主动提示风险或待处理事项，但不编造信息。',
+    wantsSite ? '8. 用户询问维科生态协会/WEPO 官网、项目、会员、加入方式、新闻、联系方式时，依据下面的官网知识回答。' : '',
+    '9. 上下文理解：你会收到最近的多轮对话历史（按字符预算保留最近内容）、用户资料与本地聊天明文上下文，请结合历史准确消歧指代与省略（「他」「刚才那个」「上面第二条」「按刚才说的办」「总结一下和他的聊天」）；用户口语化或有错别字时先判断真实意图，不要遗漏任何子任务，确实无法确定对象时再简短确认。',
+    `当前北京时间：${nowText}。`,
+    `当前用户：${profile.name}（${user.id}），职位：${user.title || '成员'}，部门：${deptNameOf(user.deptId)}，角色：${user.role}，手机：${profile.phone || '未绑定'}，邮箱：${user.email || '无'}。`,
+    `今日考勤：${attendance ? `上班 ${attendance.clockIn || '--'}，下班 ${attendance.clockOut || '--'}，状态 ${attendance.status}` : '尚未打卡'}。`,
+    extraOverview ? `当前概览：待审批 ${extraOverview.pendingApprovals} 条，待办公文 ${extraOverview.pendingDocs} 份，未完成待办 ${extraOverview.todos} 条。` : '',
+    `可用工具共 ${ASSISTANT_TOOLS.length} 个。`,
+    wantsSite ? assistantSiteKnowledge : '',
+    localContext ? `\n【最近聊天明文上下文（按时间倒序的会话块，可能截断）】\n${localContext}` : ''
+  ].filter(Boolean).join('\n');
+}
+
+function assistantFallbackJsonToolCall(content) {
+  const text = String(content || '').trim();
+  if (!text) return null;
+  const jsonMatch = /```json\s*([\s\S]*?)```/i.exec(text) || /```\s*([\s\S]*?)```/.exec(text);
+  const raw = jsonMatch ? jsonMatch[1].trim() : (text.startsWith('{') && text.endsWith('}') ? text : '');
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.tool === 'string') {
+      return [{ tool: parsed.tool, args: parsed.args || parsed.arguments || parsed.parameters || {} }];
+    }
+    if (parsed && typeof parsed.name === 'string' && (parsed.arguments || parsed.args)) {
+      return [{ tool: parsed.name, args: parsed.arguments || parsed.args || {} }];
+    }
+    if (parsed && Array.isArray(parsed.tools)) {
+      return parsed.tools.filter((t) => t && (t.tool || t.name)).map((t) => ({ tool: t.tool || t.name, args: t.args || t.arguments || {} }));
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** 压缩上下文：请求被大模型拒绝/超时时逐级裁剪历史与本地上下文，确保仍能给出回答。 */
+function compactAssistantMessages(messages, level = 1) {
+  const system = messages.find((m) => m.role === 'system');
+  const rest = messages.filter((m) => m.role !== 'system');
+  const keep = level >= 3 ? 3 : level === 2 ? 5 : 8;
+  const maxLen = level >= 3 ? 450 : level === 2 ? 700 : 1100;
+  const sysLimit = level >= 3 ? 3600 : level === 2 ? 5200 : 7200;
+  const compact = [];
+  if (system) compact.push({ role: 'system', content: String(system.content || '').slice(0, sysLimit) });
+  for (const m of rest.slice(-keep)) {
+    const item = { role: m.role, content: typeof m.content === 'string' ? m.content.slice(0, maxLen) : '' };
+    if (Array.isArray(m.tool_calls)) item.tool_calls = m.tool_calls;
+    if (m.tool_call_id) item.tool_call_id = m.tool_call_id;
+    compact.push(item);
+  }
+  return compact;
+}
+
+async function runAssistantAgent(user, text, options = {}) {
+  const baseUrl = process.env.LLM_BASE_URL;
+  const apiKey = process.env.LLM_API_KEY;
+  const model = process.env.LLM_MODEL || 'deepseek-v4.1-flash';
+  if (!baseUrl || !apiKey) throw new Error('LLM_NOT_CONFIGURED');
+
+  // 上下文预算：历史与本地明文统一按字符预算压缩（优先保留最近内容），防止过长导致上游拒绝或响应变慢。
+  const history = Array.isArray(options.history)
+    ? (() => {
+        const list = options.history
+          .filter((item) => item && (item.role === 'user' || item.role === 'assistant') && typeof item.content === 'string')
+          .map((item) => ({ role: item.role, content: item.content.replace(/\s+/g, ' ').trim() }))
+          .filter((item) => item.content.length > 0);
+        const budget = 7000;
+        const kept = [];
+        let used = 0;
+        for (let i = list.length - 1; i >= 0 && kept.length < 20; i -= 1) {
+          const content = list[i].content.length > 1400 ? list[i].content.slice(0, 1400) + '…' : list[i].content;
+          if (used + content.length > budget && kept.length >= 2) break;
+          kept.unshift({ role: list[i].role, content });
+          used += content.length;
+        }
+        return kept;
+      })()
+    : [];
+  const localContext = compactAssistantLocalContext(options.localContext, 6500);
+  const stream = options.stream && typeof options.stream.onDelta === 'function' ? options.stream : null;
+
+  const ctx = { actions: [], clientActions: [], mutated: false, overview: null };
+  const today = dateKey();
+  const todayAttendance = data.attendance.find((a) => a.userId === user.id && a.date === today);
+  ctx.overview = {
+    pendingApprovals: data.approvals.filter((a) => a.status === 'pending' && a.steps.some((s) => (s.status === 'current' || s.status === 'pending') && (s.approverId === user.id || user.role === 'admin'))).length,
+    pendingDocs: visibleDocumentsFor(user).filter((d) => {
+      if (['已归档', '已签发', '已退回'].includes(d.status)) return false;
+      const step = d.steps.find((s) => s.status === 'current' || s.status === 'waiting');
+      return step && (step.userId === user.id || user.role === 'admin');
+    }).length,
+    todos: data.todos.filter((t) => t.ownerId === user.id && !t.done).length
+  };
+  const messages = [
+    { role: 'system', content: assistantBuildSystemPrompt(user, localContext, ctx.overview, text) },
+    ...history,
+    { role: 'user', content: text }
+  ];
+  let finalReply = '';
+  const maxRounds = 12;
+  for (let round = 0; round < maxRounds; round += 1) {
+    const completionOptions = {
+      tools: ASSISTANT_TOOLS,
+      temperature: 0.25,
+      maxTokens: 3600,
+      timeoutMs: 45000
+    };
+    let message = null;
+    let lastError = null;
+    for (let attempt = 0; attempt < 3 && !message; attempt += 1) {
+      const attemptMessages = attempt === 0 ? messages : compactAssistantMessages(messages, attempt);
+      try {
+        message = stream
+          ? await assistantChatCompletionStream(baseUrl, apiKey, model, attemptMessages, completionOptions, (delta) => {
+              try {
+                stream.onDelta(delta);
+              } catch {
+                // 推送失败不影响生成
+              }
+            })
+          : await assistantChatCompletion(baseUrl, apiKey, model, attemptMessages, completionOptions);
+      } catch (error) {
+        lastError = error;
+        if (stream && attempt > 0 && typeof stream.onReset === 'function') {
+          try { stream.onReset(); } catch { /* ignore */ }
+        }
+        if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
+      }
+    }
+    if (!message) {
+      // 最终降级：去掉工具与冗余上下文，做一次最简对话，避免 AI 直接“不可用”。
+      try {
+        const fallbackMessages = compactAssistantMessages(messages, 3)
+          .map((m) => ({
+            role: m.role === 'system' ? 'system' : m.role === 'assistant' ? 'assistant' : 'user',
+            content: typeof m.content === 'string' ? m.content : ''
+          }))
+          .filter((m) => m.content.trim());
+        const fallback = await assistantChatCompletion(baseUrl, apiKey, model, fallbackMessages, {
+          temperature: 0.3,
+          maxTokens: 1200,
+          timeoutMs: 25000
+        });
+        message = fallback;
+        if (stream && fallback?.content) {
+          try { stream.onDelta(String(fallback.content)); } catch { /* ignore */ }
+        }
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    if (!message) {
+      console.error(JSON.stringify({ level: 'error', msg: 'Agent 模型调用失败', error: lastError?.message || 'unknown' }));
+      throw lastError || new Error('LLM_FAILED');
+    }
+    const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    if (toolCalls.length > 0) {
+      // 本轮流式输出的内容只是调用工具前的过渡语，丢弃并通知客户端重置，避免与最终回复混在一起
+      if (stream && String(message.content || '').trim() && typeof stream.onReset === 'function') {
+        try { stream.onReset(); } catch { /* ignore */ }
+      }
+      messages.push({
+        role: 'assistant',
+        content: message.content || '',
+        tool_calls: toolCalls
+      });
+      for (const call of toolCalls) {
+        const fnName = call?.function?.name || '';
+        let args = {};
+        try {
+          args = call?.function?.arguments ? JSON.parse(call.function.arguments) : {};
+        } catch {
+          args = {};
+        }
+        const result = await executeAssistantTool(fnName, args || {}, user, ctx);
+        messages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          content: JSON.stringify(result).slice(0, 8000)
+        });
+      }
+      if (round === maxRounds - 1) {
+        finalReply = '已完成相关操作，请查看结果。';
+      }
+      continue;
+    }
+    const content = String(message.content || '').trim();
+    const fallbackCalls = assistantFallbackJsonToolCall(content);
+    if (fallbackCalls && fallbackCalls.length > 0 && round < maxRounds - 1) {
+      if (stream && String(message.content || '').trim() && typeof stream.onReset === 'function') {
+        try { stream.onReset(); } catch { /* ignore */ }
+      }
+      for (const item of fallbackCalls) {
+        const result = await executeAssistantTool(item.tool, item.args || {}, user, ctx);
+        messages.push({ role: 'assistant', content });
+        messages.push({ role: 'user', content: `工具 ${item.tool} 的执行结果：${JSON.stringify(result).slice(0, 10000)}\n请根据结果继续完成用户请求，或直接给出最终中文答复（不要再输出 JSON 工具调用）。` });
+      }
+      continue;
+    }
+    finalReply = content;
+    break;
+  }
+  if (!finalReply.trim()) {
+    finalReply = ctx.actions.length > 0
+      ? `已完成：${ctx.actions.map((a) => `${a.title}${a.ok ? '成功' : '失败'}`).join('、')}。`
+      : '抱歉，我暂时没有获取到有效结果，请换个说法再试。';
+  }
+  if (ctx.mutated && ctx.actions.length > 0) {
+    const failed = ctx.actions.filter((a) => !a.ok);
+    if (failed.length > 0 && !finalReply.includes('失败')) {
+      finalReply += `\n注意：${failed.map((a) => `${a.title}：${a.detail}`).join('；')}`;
+    }
+  }
+  return {
+    reply: finalReply,
+    actions: ctx.actions,
+    clientActions: ctx.clientActions,
+    mutated: ctx.mutated,
+    refresh: ctx.mutated
+  };
+}
+
+/* ------------------------------ AI 助手会话回复队列 ------------------------------ */
+
+const aiChatChains = new Map();
+
+/** 标记用户发给 AI 的消息已被 AI 读取，并实时广播已读回执。 */
+function markAiUserMessageRead(conv, userMessage) {
+  if (!userMessage) return;
+  if (!Array.isArray(userMessage.readBy)) userMessage.readBy = [];
+  if (userMessage.readBy.includes(AI_BOT_ID)) return;
+  userMessage.readBy.push(AI_BOT_ID);
+  store.persist();
+  sendToUsers([...(conv.memberIds || []), userMessage.senderId].filter((id) => id && id !== AI_BOT_ID), {
+    type: 'conversation:read',
+    conversationId: conv.id,
+    userId: AI_BOT_ID,
+    messageIds: [userMessage.id]
+  });
+}
+
+/** AI 会话多轮上下文：按字符预算保留最近对话，合并连续同角色消息，避免上下文过长拖慢回复。 */
+function buildAiChatHistory(user, conv, excludeMessageId) {
+  const all = visibleMessagesFor(user, conv.id, data.messages)
+    .filter((m) => m.conversationId === conv.id && m.id !== excludeMessageId && !m.recalled && !m.burnAfterRead && !m.burned)
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  const budget = 6500;
+  const picked = [];
+  let used = 0;
+  for (let i = all.length - 1; i >= 0 && picked.length < 18; i -= 1) {
+    const m = all[i];
+    const isUser = m.senderId === user.id;
+    const raw = String(m.content || '').replace(/\s+/g, ' ').trim();
+    if (!raw) continue;
+    const cap = isUser ? 650 : 1300;
+    const content = raw.length > cap ? raw.slice(0, cap) + '…' : raw;
+    if (used + content.length > budget && picked.length >= 2) break;
+    picked.push({ role: isUser ? 'user' : 'assistant', content });
+    used += content.length;
+  }
+  picked.reverse();
+  const merged = [];
+  for (const item of picked) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === item.role) prev.content += '\n' + item.content;
+    else merged.push({ ...item });
+  }
+  while (merged.length > 2 && merged.reduce((n, m) => n + m.content.length, 0) > budget) merged.shift();
+  return merged;
+}
+
+/** 客户端本地明文上下文压缩：按 [会话] 分块，每个会话保留最近若干行并限制总预算。 */
+function compactAssistantLocalContext(raw, limit = 6500) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  if (text.length <= limit) return text;
+  const blocks = text.split(/\n(?=\[会话\])/).map((b) => b.trim()).filter(Boolean);
+  if (blocks.length <= 1) return text.slice(-limit);
+  const perConv = 1400;
+  const out = [];
+  let used = 0;
+  for (const block of blocks) {
+    const lines = block.split('\n');
+    const header = lines.shift() || '';
+    const kept = [];
+    let blockLen = header.length;
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i];
+      if (blockLen + line.length + 1 > perConv) break;
+      kept.unshift(line);
+      blockLen += line.length + 1;
+    }
+    const piece = [header, ...kept].join('\n');
+    if (used + piece.length + 2 > limit) break;
+    out.push(piece);
+    used += piece.length + 2;
+  }
+  return out.join('\n').slice(0, limit);
+}
+
+function queueAiChatReply(conv, user, text, userMessage, localContext) {
+  // 入队即推送“正在思考”，即使上一条回复还未结束/正在调用工具，用户也能立刻看到加载动画
+  sendToUsers([user.id], {
+    type: 'typing',
+    conversationId: conv.id,
+    userId: AI_BOT_ID,
+    name: AI_BOT_NAME,
+    active: true
+  });
+  const prev = aiChatChains.get(conv.id) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(() => runAiChatReply(conv, user, text, userMessage, localContext))
+    .catch((error) => {
+      console.error(JSON.stringify({ level: 'error', msg: 'AI 会话回复失败', error: error.message }));
+    })
+    .finally(() => {
+      sendToUsers([user.id], {
+        type: 'typing',
+        conversationId: conv.id,
+        userId: AI_BOT_ID,
+        name: AI_BOT_NAME,
+        active: false
+      });
+    });
+  aiChatChains.set(conv.id, next);
+  next.finally(() => {
+    if (aiChatChains.get(conv.id) === next) aiChatChains.delete(conv.id);
+  });
+}
+
+async function runAiChatReply(conv, user, text, userMessage, localContext) {
+  ensureAiBot();
+  // AI 收到用户消息即标记已读（用于气泡“已读/未读”状态）
+  markAiUserMessageRead(conv, userMessage);
+  const streamId = 'st' + randomUUID().slice(0, 10);
+  let streamStarted = false;
+  let streamBuffer = '';
+  const pushStreamDelta = (delta) => {
+    if (!delta) return;
+    if (!streamStarted) {
+      streamStarted = true;
+      sendToUsers([user.id], { type: 'ai:stream_start', conversationId: conv.id, streamId });
+    }
+    streamBuffer += delta;
+    sendToUsers([user.id], { type: 'ai:stream_delta', conversationId: conv.id, streamId, delta });
+  };
+  const resetStream = () => {
+    streamBuffer = '';
+    if (streamStarted) sendToUsers([user.id], { type: 'ai:stream_reset', conversationId: conv.id, streamId });
+  };
+  const notifyTyping = () => sendToUsers([user.id], {
+    type: 'typing',
+    conversationId: conv.id,
+    userId: AI_BOT_ID,
+    name: AI_BOT_NAME,
+    active: true
+  });
+  // 心跳续报“正在思考”，避免思考/工具调用超过 4 秒时客户端超时隐藏动画
+  notifyTyping();
+  const typingTimer = setInterval(notifyTyping, 2500);
+  let reply = '';
+  let result = null;
+  try {
+    const history = buildAiChatHistory(user, conv, userMessage?.id);
+    result = await runAssistantAgent(user, text, {
+      history,
+      localContext,
+      stream: { onDelta: pushStreamDelta, onReset: resetStream }
+    });
+    reply = String(result?.reply || '').trim();
+  } catch (error) {
+    console.error(JSON.stringify({ level: 'error', msg: 'AI 会话调用大模型失败', error: error.message }));
+    if (streamStarted) resetStream();
+    reply = error.message === 'LLM_NOT_CONFIGURED'
+      ? 'AI 助手尚未配置大模型，暂时无法回答。'
+      : 'AI 助手暂时不可用，请稍后再试。';
+  } finally {
+    clearInterval(typingTimer);
+  }
+  if (!reply) reply = '抱歉，我暂时没有获取到有效结果，请换个说法再试。';
+  const aiMessage = {
+    id: 'm' + randomUUID().slice(0, 10),
+    conversationId: conv.id,
+    senderId: AI_BOT_ID,
+    senderName: AI_BOT_NAME,
+    type: 'text',
+    content: reply,
+    createdAt: new Date().toISOString(),
+    readBy: [AI_BOT_ID],
+    recalled: false,
+    meta: {
+      ai: true,
+      ...(result?.mutated ? { mutated: true } : {}),
+      ...(result?.actions?.length
+        ? { actions: result.actions.slice(0, 10).map((a) => ({ tool: a.tool, title: a.title, ok: a.ok })) }
+        : {}),
+      ...(result?.clientActions?.length ? { clientActions: result.clientActions.slice(0, 6) } : {})
+    }
+  };
+  data.messages.push(aiMessage);
+  if (data.messages.length > 200000) data.messages = data.messages.slice(-150000);
+  store.persist();
+  sendToUsers([user.id], {
+    type: 'typing',
+    conversationId: conv.id,
+    userId: AI_BOT_ID,
+    name: AI_BOT_NAME,
+    active: false
+  });
+  // 先下发最终消息（保证即使 WS 抖动也能在下次刷新找回），再结束流式占位
+  sendToUsers([user.id], { type: 'message:new', message: aiMessage, conversationId: conv.id });
+  sendToUsers([user.id], { type: 'ai:stream_end', conversationId: conv.id, streamId });
+  if (result?.mutated) {
+    sendToUsers([user.id], { type: 'conversation:update', conversation: conv });
+  }
+}
+
+app.get('/api/assistant/consent', auth, (req, res) => {
+  const record = data.aiConsents?.[req.user.id];
+  res.json({
+    agreed: hasAiConsent(req.user.id),
+    version: AI_CONSENT_VERSION,
+    agreedAt: record?.agreedAt || null,
+    terms: AI_CONSENT_TERMS
+  });
+});
+
+app.post('/api/assistant/consent', auth, (req, res) => {
+  if (req.body?.agreed !== true) {
+    return res.status(400).json({ error: '请先阅读并同意 AI 助手条款与数据授权' });
+  }
+  const agreedAt = new Date().toISOString();
+  data.aiConsents[req.user.id] = { version: AI_CONSENT_VERSION, agreedAt };
+  audit(req.user.id, '同意 AI 助手条款与数据授权', `v${AI_CONSENT_VERSION}`, clientIp(req));
+  store.persist();
+  res.json({ agreed: true, version: AI_CONSENT_VERSION, agreedAt, terms: AI_CONSENT_TERMS });
+});
+
+app.post('/api/assistant/agent', auth, async (req, res) => {
+  if (!hasAiConsent(req.user.id)) {
+    return res.status(403).json({ error: '请先同意 AI 助手服务条款并授权个人数据', code: 'AI_CONSENT_REQUIRED' });
+  }
+  if (!rateLimit(`assistant:${req.user.id}`, 30, 60 * 1000)) {
+    return res.status(429).json({ error: '请求过于频繁，请稍后再试' });
+  }
+  const text = String(req.body?.message || '').trim().slice(0, 2000);
+  if (!text) return res.status(400).json({ error: '请输入内容' });
+  try {
+    const result = await runAssistantAgent(req.user, text, {
+      history: req.body?.history,
+      localContext: req.body?.localContext
+    });
+    res.json(result);
+  } catch (error) {
+    console.error('[wepo] Agent 助手调用失败', error.message);
+    res.status(502).json({ error: error.message === 'LLM_NOT_CONFIGURED' ? '助手尚未配置大模型' : '助手暂时不可用，请稍后再试' });
+  }
+});
+
+/* ------------------------------ AI 快捷指令 & 主动关心 ------------------------------ */
+
+function aiPendingOverview(user) {
+  const today = dateKey();
+  const attendance = data.attendance.find((a) => a.userId === user.id && a.date === today);
+  const pendingApprovals = data.approvals.filter(
+    (a) => a.status === 'pending' && a.steps.some((s) => (s.status === 'current' || s.status === 'pending') && (s.approverId === user.id || user.role === 'admin'))
+  ).length;
+  const todos = data.todos.filter((t) => t.ownerId === user.id && !t.done);
+  return { today, attendance, pendingApprovals, todos };
+}
+
+function defaultQuickPrompts(user) {
+  const { attendance, pendingApprovals, todos } = aiPendingOverview(user);
+  const prompts = [];
+  if (pendingApprovals > 0) prompts.push(`查看待我审批的 ${pendingApprovals} 条审批`);
+  prompts.push(todos.length > 0 ? `帮我梳理今天的 ${todos.length} 条待办` : '帮我添加一条今天的待办');
+  if (!attendance || !attendance.clockIn) prompts.push('帮我打上班卡');
+  else if (!attendance.clockOut) prompts.push('帮我打下班卡');
+  else prompts.push('查看我本月的考勤记录');
+  prompts.push('看看最新公告和通知');
+  prompts.push(user.role === 'admin' ? '查看团队在线与成员概览' : '总结我最近的聊天消息');
+  if (prompts.length < 5) prompts.push('今天有什么需要优先处理的？');
+  return [...new Set(prompts)].slice(0, 5);
+}
+
+async function getAiQuickPrompts(user) {
+  const today = dateKey();
+  const cached = data.aiQuickPrompts[user.id];
+  if (cached && cached.date === today && Array.isArray(cached.prompts) && cached.prompts.length >= 3) {
+    return cached.prompts;
+  }
+  const defaults = defaultQuickPrompts(user);
+  let prompts = defaults;
+  try {
+    const baseUrl = process.env.LLM_BASE_URL;
+    const apiKey = process.env.LLM_API_KEY;
+    const model = process.env.LLM_MODEL || 'deepseek-v4.1-flash';
+    if (baseUrl && apiKey) {
+      const { attendance, pendingApprovals, todos } = aiPendingOverview(user);
+      const recentNames = visibleConversations(user.id)
+        .slice(0, 6)
+        .map((c) => c.name || '')
+        .filter(Boolean)
+        .join('、');
+      const payload = await assistantChatCompletion(baseUrl, apiKey, model, [
+        {
+          role: 'system',
+          content: '你是 WEPO 维科办公 AI 助手。请为当前用户生成 5 个最贴合他当前工作状态的个性化快捷指令（用户点一下就能直接问 AI 的中文短句）。必须严格输出 JSON 字符串数组，例如 ["帮我看待审批的 2 条审批","总结今天的重要消息"]；每条 8-22 个简体字，具体、可执行、结合用户待办/审批/考勤/角色/最近会话，不要空泛，不要编号或解释。'
+        },
+        {
+          role: 'user',
+          content: `用户：${user.name}，角色：${user.role}，职位：${user.title || '成员'}，部门：${deptNameOf(user.deptId)}。\n待审批：${pendingApprovals} 条；未完成待办：${todos.length} 条${todos.length ? `（${todos.slice(0, 4).map((t) => t.title).join('、')}）` : ''}；今日考勤：${attendance ? `上班 ${attendance.clockIn || '--'}，下班 ${attendance.clockOut || '--'}` : '未打卡'}；最近会话：${recentNames || '暂无'}。\n请生成 5 个快捷指令 JSON 数组。`
+        }
+      ], { temperature: 0.5, maxTokens: 380, timeoutMs: 12000 });
+      const raw = String(payload?.content || '').trim();
+      const arrMatch = /\[[\s\S]*\]/.exec(raw);
+      let parsed = null;
+      if (arrMatch) {
+        try { parsed = JSON.parse(arrMatch[0]); } catch { parsed = null; }
+      }
+      if (!Array.isArray(parsed)) {
+        parsed = raw.split('\n').map((s) => s.replace(/^[\s\-\d.、)）]+/, '').replace(/^["'“”]+|["'“”]+$/g, '').trim()).filter(Boolean);
+      }
+      const cleaned = [...new Set(parsed.map((x) => String(x || '').trim()).filter((x) => x.length >= 4 && x.length <= 32))].slice(0, 5);
+      if (cleaned.length >= 3) prompts = cleaned;
+    }
+  } catch (error) {
+    console.error(JSON.stringify({ level: 'warn', msg: '生成 AI 快捷指令失败，使用默认指令', error: error.message }));
+  }
+  data.aiQuickPrompts[user.id] = { date: today, prompts, generatedAt: new Date().toISOString() };
+  store.persist();
+  return prompts;
+}
+
+app.get('/api/assistant/quick-prompts', auth, async (req, res) => {
+  if (!hasAiConsent(req.user.id)) {
+    return res.status(403).json({ error: '请先同意 AI 助手服务条款并授权个人数据', code: 'AI_CONSENT_REQUIRED' });
+  }
+  if (!rateLimit(`quick-prompts:${req.user.id}`, 20, 60 * 1000)) {
+    return res.status(429).json({ error: '请求过于频繁，请稍后再试' });
+  }
+  try {
+    const prompts = await getAiQuickPrompts(req.user);
+    res.json({ prompts });
+  } catch (error) {
+    console.error('[wepo] 获取快捷指令失败', error.message);
+    res.json({ prompts: defaultQuickPrompts(req.user) });
+  }
+});
+
+// AI 助手主动关心：默认开启，更加主动贴心；仅在用户同意条款并授权数据后发送，每 2 小时最多一条（工作时间 8:00-23:00）。
+const AI_PROACTIVE_CARE_ENABLED = process.env.AI_PROACTIVE_CARE_ENABLED !== 'false';
+const AI_PROACTIVE_CARE_INTERVAL_MS = 2 * 60 * 60 * 1000;
+const proactiveScheduled = new Set();
+const proactiveRunning = new Set();
+
+function proactiveCareAllowed(user) {
+  if (!AI_PROACTIVE_CARE_ENABLED) return false;
+  if (!user || user.role === 'bot' || user.status === 'frozen') return false;
+  if (!hasAiConsent(user.id)) return false;
+  const lastAt = Number(user.lastAiCareAt) || 0;
+  if (lastAt > 0 && Date.now() - lastAt < AI_PROACTIVE_CARE_INTERVAL_MS) return false;
+  return true;
+}
+
+function beijingHour(date = new Date()) {
+  return Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', hour: '2-digit', hour12: false }).format(date));
+}
+
+async function sendProactiveCare(user, today) {
+  if (!proactiveCareAllowed(user)) return;
+  if (proactiveRunning.has(user.id)) return;
+  proactiveRunning.add(user.id);
+  user.lastAiCareDate = today;
+  user.lastAiCareAt = Date.now();
+  store.persist();
+  const conv = ensureAiConversation(user.id);
+  if (!conv) {
+    proactiveRunning.delete(user.id);
+    return;
+  }
+  try {
+    ensureAiBot();
+    sendToUsers([user.id], { type: 'typing', conversationId: conv.id, userId: AI_BOT_ID, name: AI_BOT_NAME, active: true });
+    const { attendance, pendingApprovals, todos } = aiPendingOverview(user);
+    const hour = beijingHour();
+    const greeting = hour < 6 ? '夜深了' : hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好';
+    const nowText = new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai', weekday: 'long', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false
+    }).format(new Date());
+    const summaryLines = [
+      `待我审批：${pendingApprovals} 条`,
+      `未完成待办：${todos.length} 条${todos.length ? `（${todos.slice(0, 3).map((t) => t.title).join('、')}）` : ''}`,
+      `今日考勤：${attendance ? `上班 ${attendance.clockIn || '未打卡'}，下班 ${attendance.clockOut || '未打卡'}` : '今天还未打卡'}`
+    ];
+    let content = '';
+    try {
+      const baseUrl = process.env.LLM_BASE_URL;
+      const apiKey = process.env.LLM_API_KEY;
+      const model = process.env.LLM_MODEL || 'deepseek-v4.1-flash';
+      if (baseUrl && apiKey) {
+        const payload = await assistantChatCompletion(baseUrl, apiKey, model, [
+          {
+            role: 'system',
+            content: `你是 WEPO 维科办公的 AI 助手「维科 AI」。请用温暖、自然、贴心但不啰嗦的中文主动关心用户，像靠谱又细心的同事一样，不要提及“系统检测/统计数据显示”等机械措辞。结合用户当前状态给出 1-3 条具体可行的提醒、关心或建议（例如作息、饮水、劳逸结合、待办优先级、审批提醒），可使用加粗和简短列表（Markdown）。当前北京时间：${nowText}。`
+          },
+          {
+            role: 'user',
+            content: `请给 ${user.name}（${user.title || '成员'}，${deptNameOf(user.deptId)}）发一条主动关心消息，开头称呼可以用“${greeting}”。参考信息：\n${summaryLines.join('\n')}\n要求 100-220 字，真诚自然、有温度，主动提供帮助，最后提示可以直接回复我帮忙处理待办、审批、消息、日程或考勤。`
+          }
+        ], { temperature: 0.65, maxTokens: 520, timeoutMs: 18000 });
+        content = String(payload?.content || '').trim();
+      }
+    } catch (error) {
+      console.error(JSON.stringify({ level: 'warn', msg: 'AI 主动关心生成失败，使用兜底文案', error: error.message }));
+    }
+    if (!content) {
+      const parts = [`${greeting}，${user.name}！工作再忙也记得照顾好自己，累了就起身活动一下、喝口水，别太辛苦啦。`];
+      if (pendingApprovals > 0) parts.push(`目前有 **${pendingApprovals} 条审批**等你处理，需要的话我可以直接帮你查看或办理。`);
+      if (todos.length > 0) parts.push(`还有 **${todos.length} 条待办**未完成${todos.length ? `：${todos.slice(0, 3).map((t) => t.title).join('、')}` : ''}，我可以帮你按轻重缓急梳理。`);
+      if (!attendance || !attendance.clockIn) parts.push('今天还没打卡，需要我帮你打上班卡吗？');
+      else if (!attendance.clockOut) parts.push('下班时记得打卡，也可以直接让我帮你打下班卡。');
+      parts.push('我会一直在这里，有任何事都可以直接回复我：查消息、总结聊天、发消息、安排日程或处理审批、待办都可以交给我。');
+      content = parts.join('\n\n');
+    }
+    const aiMessage = {
+      id: 'm' + randomUUID().slice(0, 10),
+      conversationId: conv.id,
+      senderId: AI_BOT_ID,
+      senderName: AI_BOT_NAME,
+      type: 'text',
+      content,
+      createdAt: new Date().toISOString(),
+      readBy: [AI_BOT_ID],
+      recalled: false,
+      meta: { ai: true, proactive: true }
+    };
+    data.messages.push(aiMessage);
+    if (data.messages.length > 200000) data.messages = data.messages.slice(-150000);
+    store.persist();
+    sendToUsers([user.id], { type: 'typing', conversationId: conv.id, userId: AI_BOT_ID, name: AI_BOT_NAME, active: false });
+    sendToUsers([user.id], { type: 'message:new', message: aiMessage, conversationId: conv.id });
+  } catch (error) {
+    console.error(JSON.stringify({ level: 'error', msg: 'AI 主动关心发送失败', error: error.message }));
+  } finally {
+    proactiveRunning.delete(user.id);
+  }
+}
+
+function scheduleProactiveCare(user) {
+  if (!proactiveCareAllowed(user)) return;
+  const hour = beijingHour();
+  if (hour < 8 || hour >= 23) return;
+  const today = dateKey();
+  const key = user.id;
+  if (proactiveScheduled.has(key)) return;
+  proactiveScheduled.add(key);
+  setTimeout(() => {
+    sendProactiveCare(user, today)
+      .catch((error) => console.error(JSON.stringify({ level: 'error', msg: 'AI 主动关心失败', error: error.message })))
+      .finally(() => proactiveScheduled.delete(key));
+  }, 1800);
+}
+
+function runProactiveCareTick() {
+  if (!AI_PROACTIVE_CARE_ENABLED) return;
+  const hour = beijingHour();
+  if (hour < 8 || hour >= 23) return;
+  for (const user of data.users) {
+    if (!proactiveCareAllowed(user)) continue;
+    // 更主动：即使暂时离线也照常发送，用户上线后可在 AI 会话中看到关心消息
+    scheduleProactiveCare(user);
+  }
+}
+
+/** 服务重启后恢复未回复的 AI 会话（最后一条是用户消息且仍较新），避免 AI 回复被吞掉 */
+function recoverPendingAiTurns() {
+  const convs = data.conversations.filter((c) => c.ai === true);
+  for (const conv of convs) {
+    if (aiChatChains.has(conv.id)) continue;
+    const list = data.messages
+      .filter((m) => m.conversationId === conv.id && !m.recalled)
+      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+    const last = list[list.length - 1];
+    if (!last || last.senderId === AI_BOT_ID) continue;
+    const age = Date.now() - (Date.parse(last.createdAt) || 0);
+    if (age < 0 || age > 2 * 60 * 60 * 1000) continue;
+    const userId = (conv.memberIds || []).find((id) => id !== AI_BOT_ID);
+    const user = userId ? userById(userId) : null;
+    if (!user) continue;
+    setTimeout(() => queueAiChatReply(conv, user, String(last.content || ''), last, ''), 2500);
+  }
+}
+
+setTimeout(() => {
+  try { recoverPendingAiTurns(); } catch (error) { console.error('[wepo] 恢复 AI 会话失败', error.message); }
+  try { runProactiveCareTick(); } catch (error) { console.error('[wepo] 主动关心定时任务失败', error.message); }
+}, 6000).unref?.();
+setInterval(() => {
+  try { runProactiveCareTick(); } catch (error) { console.error('[wepo] 主动关心定时任务失败', error.message); }
+}, 10 * 60 * 1000).unref?.();
+
 function botReply(conv, userText, userId) {
   const user = userById(userId);
   if (!user) return;
@@ -2268,10 +5264,266 @@ function botReply(conv, userText, userId) {
     });
 }
 
+/* ------------------------------ 语音消息转文字（本地 SenseVoice ASR） ------------------------------ */
+
+const ASR_DIR = process.env.WEPO_ASR_DIR || path.join(rootDir, 'asr');
+const ASR_PYTHON = path.join(ASR_DIR, 'venv/bin/python');
+const ASR_WORKER_SCRIPT = path.join(ASR_DIR, 'transcribe_worker.py');
+const ASR_TMP_DIR = path.join(ASR_DIR, 'tmp');
+let asrWorker = null;
+let asrWorkerStderr = '';
+let asrWorkerBuffer = '';
+let asrReadyPromise = null;
+let asrQueue = [];
+let asrQueueTail = Promise.resolve();
+
+function rejectAsrQueue(error) {
+  while (asrQueue.length > 0) {
+    const pending = asrQueue.shift();
+    clearTimeout(pending.timer);
+    pending.reject(error);
+  }
+}
+
+function ensureAsrWorker() {
+  if (asrWorker && asrWorker.exitCode === null && !asrWorker.killed && asrReadyPromise) return asrReadyPromise;
+  if (!fs.existsSync(ASR_PYTHON) || !fs.existsSync(ASR_WORKER_SCRIPT)) return Promise.reject(new Error('ASR_NOT_INSTALLED'));
+  fs.mkdirSync(ASR_TMP_DIR, { recursive: true });
+  asrWorkerBuffer = '';
+  asrWorkerStderr = '';
+  const worker = spawn(ASR_PYTHON, [ASR_WORKER_SCRIPT], { cwd: ASR_DIR, stdio: ['pipe', 'pipe', 'pipe'] });
+  asrWorker = worker;
+  worker.stderr.on('data', (chunk) => {
+    asrWorkerStderr = (asrWorkerStderr + chunk.toString('utf8')).slice(-2000);
+  });
+  worker.stdin.on('error', () => {});
+  asrReadyPromise = new Promise((resolve, reject) => {
+    let settled = false;
+    const readyTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('ASR_START_TIMEOUT'));
+      try { worker.kill(); } catch { /* ignore */ }
+    }, 45000);
+    worker.stdout.on('data', (chunk) => {
+      asrWorkerBuffer += chunk.toString('utf8');
+      let newlineIndex;
+      while ((newlineIndex = asrWorkerBuffer.indexOf('\n')) >= 0) {
+        const line = asrWorkerBuffer.slice(0, newlineIndex).trim();
+        asrWorkerBuffer = asrWorkerBuffer.slice(newlineIndex + 1);
+        if (!line) continue;
+        let payload = null;
+        try { payload = JSON.parse(line); } catch { continue; }
+        if (payload?.ready) {
+          if (!settled) {
+            settled = true;
+            clearTimeout(readyTimer);
+            resolve();
+          }
+          continue;
+        }
+        const pending = asrQueue.shift();
+        if (!pending) continue;
+        clearTimeout(pending.timer);
+        if (payload?.ok) pending.resolve(String(payload.text || ''));
+        else pending.reject(new Error(payload?.error || 'ASR_FAILED'));
+      }
+    });
+    worker.on('error', (error) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(readyTimer);
+        reject(new Error('ASR_START_FAILED'));
+      }
+      if (asrWorker === worker) { asrWorker = null; asrReadyPromise = null; }
+      rejectAsrQueue(new Error('ASR_WORKER_ERROR'));
+      console.error('[wepo] ASR worker 启动失败', error.message);
+    });
+    worker.on('exit', (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(readyTimer);
+        reject(new Error('ASR_START_FAILED'));
+      }
+      if (asrWorker === worker) { asrWorker = null; asrReadyPromise = null; }
+      rejectAsrQueue(new Error('ASR_WORKER_EXITED'));
+      if (code && code !== 0) console.error('[wepo] ASR worker 异常退出', code, asrWorkerStderr.slice(0, 400));
+    });
+  });
+  return asrReadyPromise;
+}
+
+function transcribeWavFile(wavPath) {
+  const run = async () => {
+    if (asrQueue.length >= 12) throw new Error('ASR_BUSY');
+    await ensureAsrWorker();
+    return new Promise((resolve, reject) => {
+      const entry = { resolve, reject };
+      entry.timer = setTimeout(() => {
+        const index = asrQueue.indexOf(entry);
+        if (index >= 0) asrQueue.splice(index, 1);
+        reject(new Error('ASR_TIMEOUT'));
+      }, 90000);
+      asrQueue.push(entry);
+      try {
+        asrWorker.stdin.write(wavPath + '\n');
+      } catch {
+        /* worker 退出时由 exit 处理 reject */
+      }
+    });
+  };
+  const result = asrQueueTail.then(run, run);
+  asrQueueTail = result.catch(() => undefined);
+  return result;
+}
+
+function runAsrCommand(command, args, timeoutMs = 60000) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => {
+      stderr = (stderr + chunk.toString('utf8')).slice(-2000);
+    });
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      reject(new Error('COMMAND_TIMEOUT'));
+    }, timeoutMs);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error('COMMAND_FAILED ' + code + ' ' + stderr.slice(0, 200)));
+    });
+  });
+}
+
+async function readStoredVoiceBuffer(item) {
+  const localPath = item.storedName ? path.join(store.uploadDir, item.storedName) : '';
+  if (localPath && fs.existsSync(localPath)) return fs.readFileSync(localPath);
+  const cos = cosStorage();
+  const key = item.cosKey || (item.storageClass === 'COS' && item.storedName ? cos.keyFor(item.storedName, item.ownerId) : '');
+  if (cos.enabled() && key) return cos.getBuffer(key);
+  throw new Error('VOICE_FILE_MISSING');
+}
+
+async function transcribeStoredVoice(item) {
+  fs.mkdirSync(ASR_TMP_DIR, { recursive: true });
+  const jobId = randomUUID();
+  const ext = String(item.ext || path.extname(item.name || '') || 'm4a').replace(/[^a-z0-9]/gi, '').slice(0, 8) || 'm4a';
+  const inputPath = path.join(ASR_TMP_DIR, `in-${jobId}.${ext}`);
+  const wavPath = path.join(ASR_TMP_DIR, `in-${jobId}.wav`);
+  try {
+    const buffer = await readStoredVoiceBuffer(item);
+    if (!buffer || !buffer.length) throw new Error('VOICE_FILE_EMPTY');
+    fs.writeFileSync(inputPath, buffer);
+    await runAsrCommand('ffmpeg', [
+      '-nostdin', '-y', '-hide_banner', '-loglevel', 'error',
+      '-i', inputPath, '-t', '180', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wavPath
+    ], 60000);
+    return await transcribeWavFile(wavPath);
+  } finally {
+    fs.rmSync(inputPath, { force: true });
+    fs.rmSync(wavPath, { force: true });
+  }
+}
+
+app.post('/api/messages/:id/transcribe', auth, async (req, res) => {
+  const message = data.messages.find((m) => m.id === req.params.id);
+  if (!message) return res.status(404).json({ error: '消息不存在' });
+  const conv = data.conversations.find((c) => c.id === message.conversationId);
+  if (!conv || !conversationVisibleTo(conv, req.user.id)) {
+    return res.status(403).json({ error: '无权访问该会话' });
+  }
+  if (message.type !== 'voice') return res.status(400).json({ error: '仅支持语音消息转文字' });
+  if (message.recalled) return res.status(400).json({ error: '已撤回的消息不能转文字' });
+  if (typeof message.transcript === 'string' && message.transcript.trim()) {
+    return res.json({ text: message.transcript, cached: true });
+  }
+  if (!rateLimit(`transcribe:${req.user.id}`, 30, 60 * 1000)) {
+    return res.status(429).json({ error: '转文字过于频繁，请稍后再试' });
+  }
+  const metaUrl = String(message.meta?.url || '');
+  const urlFileId = /^\/api\/files\/(f[a-f0-9-]+)(?:\?|$)/i.exec(metaUrl)?.[1] || '';
+  const fileId = String(message.meta?.fileId || urlFileId || '');
+  const item = data.drive.find((f) => f.id === fileId && f.type === 'file');
+  if (!item) return res.status(404).json({ error: '语音文件不存在' });
+  const extOk = /^(m4a|aac|mp3|wav|ogg|webm|amr|opus|3gp|flac)$/i.test(String(item.ext || ''));
+  const mimeOk = /^(audio\/|video\/)/i.test(String(item.mime || ''));
+  if (!extOk && !mimeOk) return res.status(400).json({ error: '不支持的语音格式' });
+  if ((Number(item.size) || 0) > 30 * 1024 * 1024) return res.status(413).json({ error: '语音文件过大' });
+  try {
+    const text = (await transcribeStoredVoice(item)).trim();
+    if (!text) return res.status(422).json({ error: '未能识别出文字，请重试' });
+    message.transcript = text;
+    message.transcriptAt = new Date().toISOString();
+    store.persist();
+    broadcastConversation(conv, {
+      type: 'message:transcript',
+      messageId: message.id,
+      transcript: text,
+      conversationId: conv.id
+    }, null);
+    res.json({ text, cached: false });
+  } catch (error) {
+    const code = String(error?.message || '');
+    if (code === 'ASR_NOT_INSTALLED') return res.status(503).json({ error: '语音转文字服务尚未配置' });
+    if (code === 'ASR_TIMEOUT' || code === 'ASR_START_TIMEOUT' || code === 'COMMAND_TIMEOUT') {
+      return res.status(504).json({ error: '语音转文字超时，请稍后重试' });
+    }
+    if (code === 'ASR_BUSY') return res.status(429).json({ error: '转文字请求较多，请稍后重试' });
+    console.error('[wepo] 语音转文字失败', code.slice(0, 200));
+    res.status(502).json({ error: '语音转文字失败，请稍后重试' });
+  }
+});
+
+// 阅后即焚消息：仅接收方一次性查看；返回正文后立即销毁，双方均不可再查看
+app.post('/api/messages/:id/view-burn', auth, (req, res) => {
+  const message = data.messages.find((m) => m.id === req.params.id);
+  if (!message) return res.status(404).json({ error: '消息不存在' });
+  const conv = data.conversations.find((c) => c.id === message.conversationId);
+  if (!conv || !conversationVisibleTo(conv, req.user.id)) return res.status(403).json({ error: '无权查看该消息' });
+  if (!message.burnAfterRead) return res.status(400).json({ error: '该消息不是阅后即焚消息' });
+  if (message.burned) return res.status(410).json({ error: '该消息已销毁，无法再次查看' });
+  if (message.senderId === req.user.id) return res.status(403).json({ error: '阅后即焚消息仅对方可查看一次' });
+  const content = String(message.content || '');
+  message.burned = true;
+  message.burnedAt = new Date().toISOString();
+  message.burnedBy = req.user.id;
+  message.content = '';
+  store.persist();
+  const burnPayload = {
+    type: 'message:burned',
+    messageId: message.id,
+    conversationId: conv.id,
+    burnedBy: req.user.id
+  };
+  sendToUsers([...new Set([...conversationMembers(conv), ...(conv.memberIds || []), message.senderId, req.user.id])], burnPayload);
+  res.json({ ok: true, messageId: message.id, content, burned: true });
+});
+
+// 单条消息删除：仅对当前账号隐藏该消息，不影响对方或其他成员（撤回仍使用 recall）。
+app.delete('/api/messages/:id', auth, (req, res) => {
+  const message = data.messages.find((m) => m.id === req.params.id);
+  if (!message) return res.status(404).json({ error: '消息不存在' });
+  const conv = data.conversations.find((c) => c.id === message.conversationId);
+  if (!conv || !conversationVisibleTo(conv, req.user.id)) return res.status(403).json({ error: '无权操作该消息' });
+  if (conv.ai) return res.status(400).json({ error: 'AI 助手会话消息不可删除' });
+  const hidden = new Set(Array.isArray(message.hiddenFor) ? message.hiddenFor : []);
+  hidden.add(req.user.id);
+  message.hiddenFor = [...hidden];
+  store.persist();
+  res.json({ ok: true, id: message.id });
+});
+
 app.post('/api/messages/:id/recall', auth, (req, res) => {
   const message = data.messages.find((m) => m.id === req.params.id);
   if (!message) return res.status(404).json({ error: '消息不存在' });
   if (message.recalled) return res.status(400).json({ error: '消息已撤回' });
+  const recallConv = data.conversations.find((c) => c.id === message.conversationId);
+  if (recallConv?.ai) return res.status(400).json({ error: 'AI 助手会话消息不可撤回' });
   if (message.senderId !== req.user.id && req.user.role !== 'admin') return res.status(403).json({ error: '只能撤回自己的消息' });
   const age = Date.now() - new Date(message.createdAt).getTime();
   if (message.senderId === req.user.id && age > 3 * 60 * 1000) {
@@ -2281,10 +5533,54 @@ app.post('/api/messages/:id/recall', auth, (req, res) => {
   message.content = '';
   message.meta = {};
   message.iv = null;
+  delete message.transcript;
+  delete message.transcriptAt;
   store.persist();
   const conv = data.conversations.find((c) => c.id === message.conversationId);
   if (conv) broadcastConversation(conv, { type: 'message:recall', messageId: message.id, conversationId: conv.id });
   res.json({ ok: true });
+});
+
+// 单聊密钥信封补发：已持有 CEK 的设备（发送方或同账号旧设备）可为缺失的新设备补充信封。
+app.post('/api/messages/:id/e2e/envelopes', auth, (req, res) => {
+  const message = data.messages.find((m) => m.id === req.params.id);
+  if (!message) return res.status(404).json({ error: '消息不存在' });
+  const conv = data.conversations.find((c) => c.id === message.conversationId);
+  if (!conv || !conversationVisibleTo(conv, req.user.id)) {
+    return res.status(403).json({ error: '无权访问该消息' });
+  }
+  if (!message.encrypted || message.e2e !== 'direct' || !message.keyEnvelopes ||
+      typeof message.keyEnvelopes !== 'object' || Array.isArray(message.keyEnvelopes)) {
+    return res.status(400).json({ error: '该消息不支持补发密钥信封' });
+  }
+  const memberSet = new Set(conversationMembers(conv).concat([req.user.id]));
+  const body = req.body || {};
+  const incoming = sanitizeDeviceE2EEnvelopes(
+    body.envelopes !== undefined ? body.envelopes : body.keyEnvelopes,
+    { by: req.user.id, allowedUsers: memberSet }
+  );
+  const existing = { ...message.keyEnvelopes };
+  let added = 0;
+  for (const [uid, devices] of Object.entries(incoming)) {
+    const target = { ...(existing[uid] || {}) };
+    for (const [devId, env] of Object.entries(devices)) {
+      if (target[devId]) continue;
+      target[devId] = { iv: env.iv, data: env.data };
+      added += 1;
+    }
+    if (Object.keys(target).length > 0) existing[uid] = target;
+  }
+  if (added > 0) {
+    message.keyEnvelopes = existing;
+    store.persist();
+    broadcastConversation(conv, {
+      type: 'message:envelopes',
+      messageId: message.id,
+      keyEnvelopes: existing,
+      by: req.user.id
+    }, null);
+  }
+  res.json({ messageId: message.id, keyEnvelopes: existing, added });
 });
 
 app.post('/api/messages/:id/favorite', auth, (req, res) => {
@@ -2298,6 +5594,7 @@ app.post('/api/messages/:id/favorite', auth, (req, res) => {
   if (visibleMessagesFor(req.user, message.conversationId, [message]).length === 0) {
     return res.status(404).json({ error: '消息不存在或已从本人记录中删除' });
   }
+  if (message.burnAfterRead) return res.status(400).json({ error: '阅后即焚消息不支持收藏' });
   const favorite = req.body?.favorite !== false;
   message.favoritedBy = Array.isArray(message.favoritedBy) ? message.favoritedBy : [];
   message.favoriteAt = message.favoriteAt && typeof message.favoriteAt === 'object' ? message.favoriteAt : {};
@@ -2319,7 +5616,7 @@ app.post('/api/messages/:id/favorite', auth, (req, res) => {
     favoritedBy: message.favoritedBy,
     favoriteAt: message.favoriteAt
   });
-  res.json({ message });
+  res.json({ message: sanitizeMessageForClient(message) });
 });
 
 app.get('/api/me/favorites', auth, (req, res) => {
@@ -2327,6 +5624,7 @@ app.get('/api/me/favorites', auth, (req, res) => {
   const messages = data.messages
     .filter((m) => convIds.has(m.conversationId) &&
       visibleMessagesFor(req.user, m.conversationId, [m]).length > 0 &&
+      !m.burnAfterRead &&
       Array.isArray(m.favoritedBy) && m.favoritedBy.includes(req.user.id))
     .sort((a, b) => {
       const left = Date.parse(a.favoriteAt?.[req.user.id] || a.createdAt);
@@ -2341,6 +5639,7 @@ app.delete('/api/conversations/:id/messages', auth, (req, res) => {
   if (!conv || !conversationVisibleTo(conv, req.user.id)) {
     return res.status(404).json({ error: '会话不存在或无权访问' });
   }
+  if (conv.ai) return res.status(400).json({ error: 'AI 助手会话记录不可清空' });
   const now = new Date();
   // 水位取当前时间而非最后一条消息时间，避免同一毫秒的历史消息漏删。
   req.user.historyClearedAt = req.user.historyClearedAt || {};
@@ -2359,6 +5658,60 @@ app.delete('/api/conversations/:id/messages', auth, (req, res) => {
   });
   audit(req.user.id, '删除本人聊天记录', conv.name || conv.id, clientIp(req));
   res.json({ ok: true, id: conv.id, clearedAt: req.user.historyClearedAt[conv.id] });
+});
+
+// 端到端加密按会话开关（默认关闭）：
+// - 单聊：每位成员独立开启，双方都开启后才自动加密（e2eEnabledBy 同时包含双方）；
+// - 群聊：仅群主、群管理员或平台管理员/高管可开启或关闭（e2eEnabledBy 非空即开启）；
+// - 全员群/部门群、AI 助手、系统会话不支持。
+app.post('/api/conversations/:id/e2e-pref', auth, (req, res) => {
+  const conv = data.conversations.find((c) => c.id === req.params.id);
+  if (!conv || !conversationVisibleTo(conv, req.user.id)) return res.status(404).json({ error: '会话不存在或无权访问' });
+  if (conv.ai || conv.type === 'system' || (conv.type === 'group' && (conv.allHands || conv.departmentId))) {
+    return res.status(400).json({ error: '该会话不支持端到端加密' });
+  }
+  if (conv.type !== 'group' && conv.type !== 'direct') return res.status(400).json({ error: '该会话不支持端到端加密' });
+  const enabled = req.body?.enabled === true;
+  if (conv.type === 'group') {
+    const allowed = conv.ownerId === req.user.id || ['admin', 'exec'].includes(req.user.role) ||
+      (Array.isArray(conv.adminIds) && conv.adminIds.includes(req.user.id));
+    if (!allowed) return res.status(403).json({ error: '仅群主或管理员可开启端到端加密' });
+    conv.e2eEnabledBy = enabled ? [req.user.id] : [];
+  } else {
+    const set = new Set(Array.isArray(conv.e2eEnabledBy) ? conv.e2eEnabledBy : []);
+    if (enabled) set.add(req.user.id);
+    else set.delete(req.user.id);
+    conv.e2eEnabledBy = [...set];
+  }
+  store.persist();
+  audit(req.user.id, enabled ? '开启端到端加密' : '关闭端到端加密', conv.name || conv.id, clientIp(req));
+  const payload = {
+    type: 'conversation:e2e-pref',
+    conversationId: conv.id,
+    e2eEnabledBy: conv.e2eEnabledBy,
+    e2eActive: conversationE2eActive(conv)
+  };
+  sendToUsers([...new Set([...conversationMembers(conv), ...(conv.memberIds || []), req.user.id])], payload);
+  res.json({ ok: true, conversationId: conv.id, e2eEnabledBy: conv.e2eEnabledBy, e2eActive: conversationE2eActive(conv) });
+});
+
+// 对方水印与禁止截图：任一成员开启后，会话内其他成员端将铺满水印（姓名+手机号）并禁止截图当前聊天页
+app.post('/api/conversations/:id/watermark', auth, (req, res) => {
+  const conv = data.conversations.find((c) => c.id === req.params.id);
+  if (!conv || !conversationVisibleTo(conv, req.user.id)) return res.status(404).json({ error: '会话不存在或无权访问' });
+  if (conv.ai || (conv.type !== 'direct' && conv.type !== 'group')) {
+    return res.status(400).json({ error: '该会话不支持水印与防截图设置' });
+  }
+  const enabled = req.body?.enabled === true;
+  const set = new Set(Array.isArray(conv.watermarkBy) ? conv.watermarkBy : []);
+  if (enabled) set.add(req.user.id);
+  else set.delete(req.user.id);
+  conv.watermarkBy = [...set];
+  store.persist();
+  const payload = { type: 'conversation:watermark', conversationId: conv.id, watermarkBy: conv.watermarkBy };
+  sendToUsers([...new Set([...conversationMembers(conv), ...(conv.memberIds || [])])], payload);
+  audit(req.user.id, enabled ? '开启对方水印与防截图' : '关闭对方水印与防截图', conv.name || conv.id, clientIp(req));
+  res.json({ ok: true, conversationId: conv.id, watermarkBy: conv.watermarkBy });
 });
 
 app.post('/api/conversations/:id/read', auth, (req, res) => {
@@ -2417,6 +5770,10 @@ app.post('/api/conversations/:id/mute', auth, (req, res) => {
 });
 
 app.post('/api/conversations/:id/ding', auth, (req, res) => {
+  // DING 功能黑名单：被限制的用户无法发送任何 DING。
+  if ((data.dingBlocked || []).includes(req.user.id)) {
+    return res.status(403).json({ error: '你已被限制使用 DING 功能' });
+  }
   const conv = data.conversations.find((c) => c.id === req.params.id);
   if (!conv || !conversationVisibleTo(conv, req.user.id)) return res.status(403).json({ error: '无权操作该会话' });
   if (isOrganizationGroup(conv) && !(req.user.id === conv.ownerId || req.user.role === 'admin' || req.user.role === 'exec')) {
@@ -2525,6 +5882,7 @@ app.post('/api/admin/ding/audio', auth, async (req, res, next) => {
 app.post('/api/conversations/:id/leave', auth, (req, res) => {
   const conv = data.conversations.find((c) => c.id === req.params.id);
   if (!conv || !conversationVisibleTo(conv, req.user.id)) return res.status(404).json({ error: '会话不存在' });
+  if (conv.ai) return res.status(400).json({ error: 'AI 助手会话不可退出或删除' });
   if (isOrganizationGroup(conv)) return res.status(400).json({ error: '该群由组织架构同步，无法退出' });
   if (conv.type === 'direct') {
     conv.hiddenFor = [...new Set([...(conv.hiddenFor || []), req.user.id])];
@@ -2622,10 +5980,8 @@ app.get('/api/conversations/:id/avatar', auth, async (req, res, next) => {
   const cos = cosStorage();
   if (!conv.avatarCosKey || !cos.enabled()) return res.status(404).json({ error: '图片不存在' });
   try {
-    await cos.streamToResponse(conv.avatarCosKey, req, res, {
-      'content-type': conv.avatarMime || 'image/jpeg',
-      'cache-control': 'private, max-age=300',
-      'x-content-type-options': 'nosniff'
+    await serveCosImageCached(cos, conv.avatarCosKey, req, res, {
+      'content-type': conv.avatarMime || 'image/jpeg'
     });
   } catch (error) {
     if (res.headersSent) return;
@@ -2659,6 +6015,7 @@ app.delete('/api/conversations/:id/members/:userId', auth, (req, res) => {
 app.delete('/api/conversations/:id', auth, (req, res) => {
   const conv = data.conversations.find((c) => c.id === req.params.id);
   if (!conv || !conversationVisibleTo(conv, req.user.id)) return res.status(404).json({ error: '会话不存在' });
+  if (conv.ai) return res.status(400).json({ error: 'AI 助手会话不可删除' });
   if (conv.type !== 'group' || isOrganizationGroup(conv)) return res.status(400).json({ error: '该群不可解散' });
   if (conv.ownerId !== req.user.id && !['admin', 'exec'].includes(req.user.role)) {
     return res.status(403).json({ error: '仅群主可解散群聊' });
@@ -2726,6 +6083,26 @@ app.post('/api/moments', auth, (req, res) => {
   res.json({ moment });
 });
 
+app.patch('/api/moments/:id', auth, (req, res) => {
+  const moment = data.moments.find((m) => m.id === req.params.id);
+  if (!moment) return res.status(404).json({ error: '动态不存在' });
+  if (moment.authorId !== req.user.id) return res.status(403).json({ error: '只能编辑自己发布的动态' });
+  if (typeof req.body?.content === 'string') {
+    if (req.body.content.length > 5000) return res.status(413).json({ error: '动态内容过长' });
+    if (!req.body.content.trim() && moment.images.length === 0) return res.status(400).json({ error: '内容不能为空' });
+    moment.content = req.body.content;
+  }
+  if (typeof req.body?.visibility === 'string') {
+    const allowedVisibility = new Set(['全员可见', '仅自己', '指定成员', deptNameOf(req.user.deptId)]);
+    if (!allowedVisibility.has(req.body.visibility)) return res.status(400).json({ error: '可见范围不合法' });
+    moment.visibility = req.body.visibility;
+  }
+  moment.editedAt = new Date().toISOString();
+  store.persist();
+  audit(req.user.id, '编辑动态', moment.content.slice(0, 60), clientIp(req));
+  res.json({ moment });
+});
+
 app.post('/api/moments/:id/like', auth, (req, res) => {
   const moment = data.moments.find((m) => m.id === req.params.id);
   if (!moment) return res.status(404).json({ error: '动态不存在' });
@@ -2747,6 +6124,11 @@ app.post('/api/moments/:id/comments', auth, (req, res) => {
   store.persist();
   if (moment.authorId !== req.user.id) {
     notify(moment.authorId, { type: 'moment', title: `${req.user.name}评论了你的动态`, body: content.slice(0, 50), link: '/moments' });
+  }
+  // 评论中的 @姓名 提醒对应成员
+  const mentioned = data.users.filter((u) => u.role !== 'bot' && u.id !== req.user.id && u.id !== moment.authorId && content.includes(`@${u.name}`));
+  for (const user of mentioned) {
+    notify(user.id, { type: 'mention', title: `${req.user.name}在朋友圈提到了你`, body: content.slice(0, 60), link: '/moments' });
   }
   res.json({ comment });
 });
@@ -3473,6 +6855,32 @@ app.post('/api/documents/:id/resubmit', auth, (req, res) => {
   if (doc.status !== '已退回') return res.status(400).json({ error: '仅已退回的公文可重新提交' });
   const author = userById(doc.authorId);
   if (!author) return res.status(400).json({ error: '拟稿人不存在' });
+  if (typeof req.body?.title === 'string' && req.body.title.trim()) {
+    doc.title = req.body.title.trim().slice(0, 160);
+  }
+  if (typeof req.body?.content === 'string') {
+    if (req.body.content.length > 50000) return res.status(413).json({ error: '公文正文过长' });
+    doc.content = req.body.content;
+  }
+  if (Array.isArray(req.body?.attachments)) {
+    doc.attachments = req.body.attachments
+      .slice(0, 30)
+      .map((item) => {
+        if (typeof item === 'string') return { name: item.slice(0, 160) };
+        if (!item || typeof item !== 'object') return null;
+        const name = String(item.name || '附件').slice(0, 160);
+        const fileId = typeof item.fileId === 'string' && /^f[a-f0-9-]+$/i.test(item.fileId) ? item.fileId : undefined;
+        const url = fileId ? `/api/files/${fileId}` : (typeof item.url === 'string' && /^\/api\/files\/f[a-f0-9-]+$/i.test(item.url) ? item.url : undefined);
+        return {
+          name,
+          ...(fileId ? { fileId } : {}),
+          ...(url ? { url } : {}),
+          ...(Number.isFinite(Number(item.size)) ? { size: Number(item.size) } : {}),
+          ...(typeof item.ext === 'string' ? { ext: item.ext.slice(0, 16) } : {})
+        };
+      })
+      .filter(Boolean);
+  }
   doc.steps = buildDocumentSteps(doc.type, author);
   doc.status = '拟稿';
   doc.signature = null;
@@ -3533,6 +6941,7 @@ app.post('/api/announcements/:id/read', auth, (req, res) => {
   if (!item.readBy.includes(req.user.id)) item.readBy.push(req.user.id);
   if (!Array.isArray(item.shownBy)) item.shownBy = [];
   if (!item.shownBy.includes(req.user.id)) item.shownBy.push(req.user.id);
+  recordContentView(req.user, 'announcement', item.id, item.title, clientIp(req));
   store.persist();
   res.json({ readBy: item.readBy, shownBy: item.shownBy });
 });
@@ -3548,7 +6957,39 @@ app.post('/api/announcements/:id/shown', auth, (req, res) => {
     item.shownBy.push(req.user.id);
     store.persist();
   }
+  recordContentView(req.user, 'announcement', item.id, item.title, clientIp(req));
   res.json({ shownBy: item.shownBy });
+});
+
+app.patch('/api/announcements/:id', auth, (req, res) => {
+  const item = data.announcements.find((a) => a.id === req.params.id);
+  if (!item) return res.status(404).json({ error: '公告不存在' });
+  if (item.authorId !== req.user.id && !['admin', 'exec'].includes(req.user.role)) {
+    return res.status(403).json({ error: '仅发布者或管理员可编辑公告' });
+  }
+  if (typeof req.body?.title === 'string') {
+    const title = req.body.title.trim();
+    if (!title) return res.status(400).json({ error: '请填写公告标题' });
+    if (title.length > 120) return res.status(413).json({ error: '公告标题过长' });
+    item.title = title;
+  }
+  if (typeof req.body?.content === 'string') {
+    if (req.body.content.length > 20000) return res.status(413).json({ error: '公告内容过长' });
+    item.content = req.body.content;
+  }
+  if (typeof req.body?.scope === 'string') {
+    const allowedScopes = new Set(['全员', ...data.departments.map((d) => d.name)]);
+    if (!allowedScopes.has(req.body.scope)) return res.status(400).json({ error: '发布范围不合法' });
+    item.scope = req.body.scope;
+  }
+  if (typeof req.body?.category === 'string') item.category = req.body.category.slice(0, 40);
+  if (typeof req.body?.pinned === 'boolean') item.pinned = req.body.pinned;
+  if (typeof req.body?.showOnEntry === 'boolean') item.showOnEntry = req.body.showOnEntry;
+  if (typeof req.body?.showOnce === 'boolean') item.showOnce = req.body.showOnce;
+  item.updatedAt = new Date().toISOString();
+  audit(req.user.id, '编辑公告', item.title, clientIp(req));
+  store.persist();
+  res.json({ announcement: item });
 });
 
 app.delete('/api/announcements/:id', auth, (req, res) => {
@@ -3714,7 +7155,11 @@ function validateOutgoingAttachment(meta, user) {
   return { file: item, fileId };
 }
 
-const MAX_FILE_SIZE = 15 * 1024 ** 3;
+// 单文件大小不再人为设限：分片直接流式写入腾讯云 COS，不占用服务器磁盘；
+// 仅受对象存储单对象分片数上限约束（10000 片 × 最大 16MB/片 ≈ 160GB）。
+const MAX_PART_BYTES = 16 * 1024 * 1024;
+const MAX_UPLOAD_PARTS = 10000;
+const MAX_FILE_SIZE = MAX_PART_BYTES * MAX_UPLOAD_PARTS;
 const MIN_FREE_DISK = Math.max(0, Number(process.env.WEPO_MIN_FREE_DISK) || 2 * 1024 ** 3);
 const uploadTempDir = path.join(store.uploadDir, '.uploads');
 fs.mkdirSync(uploadTempDir, { recursive: true });
@@ -3724,6 +7169,15 @@ function reconcileUploadSessions() {
   const validTempNames = new Set();
   for (const session of data.uploadSessions) {
     if (!['initialized', 'uploading', 'ready'].includes(session.status)) continue;
+    // 直传 COS 的分片上传没有本地临时文件：分片已逐个写入对象存储并持久化在 cosParts 中，按已确认偏移恢复即可
+    if (session.directCos) {
+      const received = Number.isSafeInteger(session.received) && session.received >= 0
+        ? Math.min(session.received, session.size)
+        : 0;
+      session.received = received;
+      session.status = received === session.size ? 'ready' : (received > 0 ? 'uploading' : 'initialized');
+      continue;
+    }
     const tempName = path.basename(String(session.tempName || ''));
     const tempPath = path.join(uploadTempDir, tempName);
     if (!/^[a-f0-9-]+\.part$/i.test(tempName) || !fs.existsSync(tempPath)) {
@@ -3852,7 +7306,8 @@ function findUploadSession(req, res) {
   return session;
 }
 function removeUploadTemp(session) {
-  if (session?.tempName) fs.rmSync(path.join(uploadTempDir, session.tempName), { force: true });
+  if (!session?.tempName) return;
+  fs.rmSync(path.join(uploadTempDir, session.tempName), { force: true });
 }
 const DEFAULT_USER_QUOTA = Number(process.env.WEPO_DEFAULT_USER_QUOTA || 20 * 1024 ** 3);
 function userQuotaBytes(user) {
@@ -3876,8 +7331,17 @@ function quotaError(user, additionalBytes, exceptUploadId = null) {
   }
   return null;
 }
-function createStoredFile({ ownerId, name, size, mime, ext, storedName, cosKey = '', parentId = null, visibility = 'enterprise', source = 'drive', savedToDrive = true, sha256 = null }) {
-  const item = {
+function cosSafeContentType(mime, ext) {
+  const lowerExt = String(ext || '').toLowerCase();
+  const lowerMime = String(mime || '').toLowerCase();
+  if (lowerExt === 'apk' || lowerExt === 'ipa' ||
+      lowerMime.includes('android.package-archive') || lowerMime.includes('ios-app-bundle') || lowerMime.includes('itunes')) {
+    return 'application/octet-stream';
+  }
+  return mime || 'application/octet-stream';
+}
+
+function createStoredFile({ ownerId, name, size, mime, ext, storedName, cosKey = '', parentId = null, visibility = 'enterprise', source = 'drive', savedToDrive = true, sha256 = null }) {  const item = {
     id: 'f' + randomUUID().slice(0, 8),
     name,
     type: 'file',
@@ -3928,7 +7392,7 @@ app.post('/api/drive/upload', auth, async (req, res, next) => {
   const cosKey = cos.enabled() ? cos.keyFor(storedName, req.user.id) : '';
   try {
     if (cos.enabled()) {
-      await cos.putBuffer(cosKey, buffer, validated.mime);
+      await cos.putBuffer(cosKey, buffer, cosSafeContentType(validated.mime, validated.ext));
     } else {
       fs.writeFileSync(path.join(store.uploadDir, storedName), buffer);
     }
@@ -3954,17 +7418,28 @@ app.post('/api/drive/upload', auth, async (req, res, next) => {
   res.json({ item: publicFile(item) });
 });
 
-app.post('/api/drive/uploads/init', auth, (req, res) => {
+app.post('/api/drive/uploads/init', auth, async (req, res, next) => {
   if (!rateLimit(`upload-init:${req.user.id}`, 60, 10 * 60 * 1000)) return res.status(429).json({ error: '上传任务创建过于频繁' });
   const name = String(req.body?.name || '');
   const size = Number(req.body?.size);
-  const chunkSize = Math.min(16 * 1024 * 1024, Math.max(256 * 1024, Number(req.body?.chunkSize) || 4 * 1024 * 1024));
+  const cos = cosStorage();
+  let chunkSize = Math.min(MAX_PART_BYTES, Math.max(256 * 1024, Number(req.body?.chunkSize) || 4 * 1024 * 1024));
   const source = req.body?.source === 'message' ? 'message' : 'drive';
   const parentId = source === 'drive' ? String(req.body?.parentId || '') || null : null;
   const visibility = source === 'message'
     ? 'conversation'
     : inheritedDriveVisibility(parentId, req.body?.visibility);
-  if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_FILE_SIZE) return res.status(413).json({ error: `单个文件不能超过 ${MAX_FILE_SIZE / 1024 ** 3} GiB` });
+  if (!Number.isSafeInteger(size) || size <= 0) return res.status(400).json({ error: '文件大小无效' });
+  if (size > MAX_FILE_SIZE) return res.status(413).json({ error: '单个文件超过对象存储单对象上限（约 160GB）' });
+  if (cos.enabled()) {
+    // COS 分片要求除最后一片外每片 ≥1MB，且总片数 ≤10000：按文件大小动态放大分片，确保超大文件也能一次上传完成。
+    chunkSize = Math.max(1024 * 1024, chunkSize);
+    const minForParts = Math.ceil(size / MAX_UPLOAD_PARTS);
+    if (minForParts > chunkSize) {
+      chunkSize = Math.min(MAX_PART_BYTES, Math.ceil(minForParts / (1024 * 1024)) * 1024 * 1024);
+    }
+    chunkSize = Math.min(MAX_PART_BYTES, chunkSize);
+  }
   const validated = validateFileNameAndMime(name, req.body?.mime);
   if (validated.error) return res.status(400).json({ error: validated.error });
   const parentError = parentFolderError(req.user, parentId);
@@ -3972,11 +7447,11 @@ app.post('/api/drive/uploads/init', auth, (req, res) => {
   const quotaShortage = quotaError(req.user, size);
   if (quotaShortage) return res.status(507).json({ error: quotaShortage, code: 'USER_QUOTA_EXCEEDED' });
   const shortage = diskSpaceError(size);
-  if (shortage && !cosStorage().enabled()) return res.status(507).json({ error: shortage, code: 'INSUFFICIENT_STORAGE' });
+  if (shortage && !cos.enabled()) return res.status(507).json({ error: shortage, code: 'INSUFFICIENT_STORAGE' });
   const session = {
     id: 'up' + randomUUID().replace(/-/g, ''),
     ownerId: req.user.id,
-    tempName: randomUUID() + '.part',
+    tempName: '',
     name: validated.baseName,
     mime: validated.mime,
     ext: validated.ext,
@@ -3993,7 +7468,23 @@ app.post('/api/drive/uploads/init', auth, (req, res) => {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };
-  fs.writeFileSync(path.join(uploadTempDir, session.tempName), Buffer.alloc(0));
+  try {
+    if (cos.enabled()) {
+      // 直传 COS：初始化即创建多点上传任务并缓存 cosKey/storedName，后续分片直接写入 COS，全程不落服务器磁盘。
+      const storedName = randomUUID() + '.' + validated.ext;
+      const cosKey = cos.keyFor(storedName, req.user.id);
+      const cosUploadId = await cos.multipartInit(cosKey, cosSafeContentType(validated.mime, validated.ext));
+      session.directCos = true;
+      session.storedName = storedName;
+      session.cosKey = cosKey;
+      session.cosUploadId = cosUploadId;
+    } else {
+      session.tempName = randomUUID() + '.part';
+      fs.writeFileSync(path.join(uploadTempDir, session.tempName), Buffer.alloc(0));
+    }
+  } catch (error) {
+    return next(error);
+  }
   data.uploadSessions.unshift(session);
   store.persist();
   res.json({ upload: publicUploadSession(session), maxFileSize: MAX_FILE_SIZE });
@@ -4027,7 +7518,9 @@ app.get('/api/drive/uploads/:id', auth, (req, res) => {
   res.json({ upload: publicUploadSession(session) });
 });
 
-app.put('/api/drive/uploads/:id', auth, express.raw({ type: 'application/octet-stream', limit: '16mb' }), (req, res) => {
+const uploadingParts = new Set();
+
+app.put('/api/drive/uploads/:id', auth, express.raw({ type: 'application/octet-stream', limit: '16mb' }), async (req, res, next) => {
   const session = findUploadSession(req, res);
   if (!session) return;
   if (session.status !== 'initialized' && session.status !== 'uploading') return res.status(409).json({ error: '上传任务已结束', upload: publicUploadSession(session) });
@@ -4038,6 +7531,33 @@ app.put('/api/drive/uploads/:id', auth, express.raw({ type: 'application/octet-s
   if (offset + body.length > session.size) return res.status(413).json({ error: '上传内容超过声明大小' });
   const quotaShortage = quotaError(req.user, session.size - session.received, session.id);
   if (quotaShortage) return res.status(507).json({ error: quotaShortage, code: 'USER_QUOTA_EXCEEDED' });
+  if (session.directCos) {
+    const cos = cosStorage();
+    if (!cos.enabled() || !session.cosUploadId || !session.cosKey) return res.status(409).json({ error: '上传任务状态异常，请重新上传' });
+    if (offset + body.length < session.size && body.length < 1024 * 1024) {
+      return res.status(400).json({ error: '分片过小：除最后一片外每片至少 1MB', upload: publicUploadSession(session) });
+    }
+    if (uploadingParts.has(session.id)) {
+      return res.status(409).json({ error: '分片正在写入，请稍后重试', upload: publicUploadSession(session) });
+    }
+    uploadingParts.add(session.id);
+    try {
+      const parts = Array.isArray(session.cosParts) ? session.cosParts : [];
+      const partNumber = parts.length + 1;
+      const etag = await cos.multipartPut(session.cosKey, session.cosUploadId, partNumber, body);
+      session.cosParts = [...parts, { number: partNumber, etag }];
+      session.received = offset + body.length;
+      session.status = session.received === session.size ? 'ready' : 'uploading';
+      session.updatedAt = new Date().toISOString();
+      store.persist();
+      res.json({ upload: publicUploadSession(session) });
+    } catch (error) {
+      next(error);
+    } finally {
+      uploadingParts.delete(session.id);
+    }
+    return;
+  }
   const shortage = diskSpaceError(body.length, session.id);
   if (shortage && !cosStorage().enabled()) return res.status(507).json({ error: shortage, code: 'INSUFFICIENT_STORAGE' });
   const target = path.join(uploadTempDir, session.tempName);
@@ -4076,6 +7596,51 @@ app.post('/api/drive/uploads/:id/complete', auth, async (req, res, next) => {
   const completion = new Promise((resolve) => { resolveCompletion = resolve; });
   completingUploads.set(session.id, completion);
   try {
+    if (session.directCos) {
+      // 直传 COS：分片已逐个写入对象存储，这里只需完成多点上传并登记文件记录。
+      const cos = cosStorage();
+      const parts = [...(session.cosParts || [])].sort((a, b) => Number(a.number) - Number(b.number));
+      const expectedParts = Math.ceil(session.size / session.chunkSize);
+      if (!cos.enabled() || !session.cosUploadId || !session.cosKey || !session.storedName) {
+        return res.status(409).json({ error: '上传任务状态异常，请重新上传', upload: publicUploadSession(session) });
+      }
+      if (parts.length !== expectedParts) {
+        return res.status(400).json({ error: '分片尚未上传完整', upload: publicUploadSession(session) });
+      }
+      try {
+        await cos.multipartComplete(
+          session.cosKey,
+          session.cosUploadId,
+          parts.map(({ number, etag }) => ({ number, etag }))
+        );
+      } catch (error) {
+        // 完成请求超时重试时 COS 可能已合并成功：探测对象大小一致即视为完成，保证接口幂等
+        const head = await cos.head(session.cosKey).catch(() => null);
+        if (!head || Number(head.size) !== session.size) throw error;
+      }
+      const item = createStoredFile({
+        ownerId: req.user.id,
+        name: session.name,
+        size: session.size,
+        mime: session.mime,
+        ext: session.ext,
+        storedName: session.storedName,
+        cosKey: session.cosKey,
+        parentId: session.parentId,
+        visibility: session.visibility,
+        source: session.source,
+        savedToDrive: session.source === 'drive',
+        sha256: null
+      });
+      session.status = 'completed';
+      session.fileId = item.id;
+      session.updatedAt = new Date().toISOString();
+      audit(req.user.id, '大文件上传完成', `${item.name} · ${item.size} bytes · ${session.source}`, clientIp(req));
+      store.persist();
+      const result = { item: publicFile(item), upload: publicUploadSession(session) };
+      resolveCompletion(result);
+      return res.json(result);
+    }
     const tempPath = path.join(uploadTempDir, session.tempName);
     const hash = createHash('sha256');
     await new Promise((resolve, reject) => {
@@ -4103,7 +7668,7 @@ app.post('/api/drive/uploads/:id/complete', auth, async (req, res, next) => {
     if (cos.enabled()) {
       let uploadId = session.cosUploadId;
       if (!uploadId) {
-        uploadId = await cos.multipartInit(cosKey, session.mime || 'application/octet-stream');
+        uploadId = await cos.multipartInit(cosKey, cosSafeContentType(session.mime, session.ext));
         session.cosUploadId = uploadId;
         store.persist();
       }
@@ -4176,6 +7741,10 @@ app.delete('/api/drive/uploads/:id', auth, (req, res) => {
   const session = findUploadSession(req, res);
   if (!session) return;
   if (session.status === 'completed') return res.status(409).json({ error: '已完成的上传不能取消，请在云盘中删除文件' });
+  if (session.directCos && session.cosUploadId) {
+    const cos = cosStorage();
+    if (cos.enabled() && session.cosKey) cos.multipartAbort(session.cosKey, session.cosUploadId).catch(() => {});
+  }
   removeUploadTemp(session);
   session.status = 'cancelled';
   session.updatedAt = new Date().toISOString();
@@ -4192,21 +7761,49 @@ async function sendStoredFile(req, res, item, inline = false) {
     'content-type': canInline ? (item.mime || 'application/octet-stream') : 'application/octet-stream',
     'x-content-type-options': 'nosniff',
     'content-security-policy': "default-src 'none'; sandbox",
-    'cache-control': 'private, max-age=300'
+    'cache-control': 'private, max-age=3600'
   };
   const cos = cosStorage();
   const cosKey = item.cosKey || (item.storageClass === 'COS' && item.storedName ? cos.keyFor(item.storedName, item.ownerId) : '');
+  let cosError = null;
   if (cos.enabled() && cosKey) {
     try {
       await cos.streamToResponse(cosKey, req, res, headers);
       return;
     } catch (error) {
       if (res.headersSent) return;
+      cosError = error;
+      // 腾讯云 COS 默认域名禁止分发 .apk / .ipa：内部复制为 .bin + application/octet-stream 后重试。
+      const blockedApk = /\.(apk|ipa)$/i.test(cosKey) ||
+        /\.(apk|ipa)$/i.test(item.storedName || '') ||
+        /(android\.package-archive|ios-app-bundle|itunes)/i.test(item.mime || '');
+      if (blockedApk) {
+        try {
+          const migratedKey = cos.keyFor(item.storedName || `${item.id}.${item.ext || 'bin'}`, item.ownerId);
+          if (migratedKey && migratedKey !== cosKey) {
+            await cos.copyObject(cosKey, migratedKey, 'application/octet-stream');
+            item.cosKey = migratedKey;
+            store.persist();
+            cos.delete(cosKey).catch(() => {});
+            await cos.streamToResponse(migratedKey, req, res, headers);
+            return;
+          }
+        } catch (migrateError) {
+          if (res.headersSent) return;
+          console.error(JSON.stringify({ level: 'error', msg: 'COS APK 迁移失败', fileId: item.id, error: migrateError.message }));
+        }
+      }
       if (error.status !== 404 && error.status !== 502) throw error;
     }
   }
-  const fullPath = path.join(store.uploadDir, item.storedName || '');
-  if (!item.storedName || !fs.existsSync(fullPath)) {
+  const uploadBase = path.resolve(store.uploadDir);
+  const fullPath = path.resolve(uploadBase, item.storedName || '');
+  if (!item.storedName || !fullPath.startsWith(`${uploadBase}${path.sep}`) || !fs.existsSync(fullPath)) {
+    if (cosError) {
+      res.type('text/plain; charset=utf-8');
+      console.error(JSON.stringify({ level: 'error', msg: 'COS 文件下载失败', fileId: item.id, cosKey: item.cosKey || cosKey, error: cosError.message }));
+      return res.status(502).send(`WEPO 文件：${item.name}\n\n云端文件暂时无法读取，请稍后重试或联系管理员。\n`);
+    }
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(item.name)}`);
     res.type('text/plain; charset=utf-8');
     return res.status(404).send(`WEPO 文件：${item.name}\n\n该文件实体缺失，请联系管理员重新上传。\n`);
@@ -4233,6 +7830,70 @@ app.get('/api/drive/:id/download', auth, async (req, res, next) => {
     const item = data.drive.find((f) => f.id === req.params.id);
     if (!item || item.type !== 'file') return res.status(404).json({ error: '文件不存在' });
     if (!canAccessFile(item, req.user)) return res.status(403).json({ error: '无权下载该文件' });
+    await sendStoredFile(req, res, item, false);
+  } catch (error) { next(error); }
+});
+
+// 生成 / 获取云盘文件的分享下载直链（仅文件所有者或管理员可生成；直链无需登录即可下载）。
+app.post('/api/drive/:id/share', auth, (req, res) => {
+  const item = data.drive.find((f) => f.id === req.params.id && f.type === 'file');
+  if (!item) return res.status(404).json({ error: '文件不存在' });
+  if (!canAccessFile(item, req.user)) return res.status(403).json({ error: '无权分享该文件' });
+  if (item.ownerId !== req.user.id && req.user.role !== 'admin' && req.user.role !== 'exec') {
+    return res.status(403).json({ error: '仅文件所有者或管理员可生成分享直链' });
+  }
+  let token = Object.entries(data.driveShares)
+    .find(([, share]) => share && share.fileId === item.id && share.createdBy === req.user.id)?.[0];
+  if (!token) {
+    token = randomBytes(24).toString('base64url');
+    data.driveShares[token] = {
+      fileId: item.id,
+      createdBy: req.user.id,
+      createdAt: new Date().toISOString()
+    };
+    store.persist();
+  }
+  const base = (process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+  res.json({
+    token,
+    url: `${base}/api/share/drive/${token}/download`,
+    name: item.name,
+    size: item.size
+  });
+});
+
+app.delete('/api/drive/:id/share', auth, (req, res) => {
+  const item = data.drive.find((f) => f.id === req.params.id && f.type === 'file');
+  if (!item) return res.status(404).json({ error: '文件不存在' });
+  if (item.ownerId !== req.user.id && req.user.role !== 'admin' && req.user.role !== 'exec') {
+    return res.status(403).json({ error: '无权取消该文件的分享直链' });
+  }
+  let removed = 0;
+  for (const [token, share] of Object.entries(data.driveShares)) {
+    if (share && share.fileId === item.id) {
+      delete data.driveShares[token];
+      removed += 1;
+    }
+  }
+  if (removed > 0) store.persist();
+  res.json({ ok: true, removed });
+});
+
+// 公开下载直链：无需登录，直接返回文件（下载文件名保持原文件名）。
+app.get(['/api/share/drive/:token/download', '/api/share/drive/:token'], async (req, res, next) => {
+  try {
+    if (!rateLimit(`share-drive:${clientIp(req)}`, 120, 60 * 1000)) {
+      return res.status(429).type('text/plain; charset=utf-8').send('请求过于频繁，请稍后再试');
+    }
+    const share = data.driveShares[req.params.token];
+    if (!share) return res.status(404).type('text/plain; charset=utf-8').send('分享链接不存在或已失效');
+    const item = data.drive.find((f) => f.id === share.fileId && f.type === 'file');
+    if (!item) {
+      delete data.driveShares[req.params.token];
+      store.persist();
+      return res.status(404).type('text/plain; charset=utf-8').send('分享的文件已被删除');
+    }
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     await sendStoredFile(req, res, item, false);
   } catch (error) { next(error); }
 });
@@ -4337,6 +7998,10 @@ app.delete('/api/drive/:id', auth, async (req, res, next) => {
     return next(error);
   }
   data.drive = data.drive.filter((f) => !ids.has(f.id) || retainedForMessages.has(f.id));
+  const aliveFileIds = new Set(data.drive.filter((f) => f.type === 'file').map((f) => f.id));
+  for (const [token, share] of Object.entries(data.driveShares)) {
+    if (!share || !aliveFileIds.has(share.fileId)) delete data.driveShares[token];
+  }
   audit(req.user.id, '删除文件', target.name);
   store.persist();
   res.json({ deleted: [...ids] });
@@ -4462,6 +8127,59 @@ app.post('/api/meetings', auth, (req, res) => {
     }
   }
   res.json({ meeting: publicMeeting(meeting) });
+});
+
+app.patch('/api/meetings/:id', auth, (req, res) => {
+  const meeting = data.meetings.find((m) => m.id === req.params.id);
+  if (!meeting) return res.status(404).json({ error: '会议不存在' });
+  if (meeting.hostId !== req.user.id && !['admin', 'exec'].includes(req.user.role)) {
+    return res.status(403).json({ error: '仅主持人或管理员可编辑会议' });
+  }
+  if (meeting.status === 'ended') return res.status(400).json({ error: '已结束的会议不能编辑' });
+  if (typeof req.body?.title === 'string' && req.body.title.trim()) {
+    meeting.title = req.body.title.trim().slice(0, 120);
+  }
+  if (typeof req.body?.start === 'string' && !Number.isNaN(Date.parse(req.body.start))) {
+    meeting.start = new Date(req.body.start).toISOString();
+  }
+  if (req.body?.duration !== undefined) {
+    const duration = Number(req.body.duration);
+    if (Number.isFinite(duration) && duration >= 5 && duration <= 1440) meeting.duration = Math.round(duration);
+  }
+  if (Array.isArray(req.body?.participants)) {
+    meeting.participants = [...new Set([meeting.hostId, ...req.body.participants.filter((id) => userById(id) && userById(id).role !== 'bot')])];
+  }
+  if (req.body?.visibility === 'private' || req.body?.visibility === 'public') {
+    meeting.visibility = req.body.visibility;
+  }
+  if (typeof req.body?.password === 'string') {
+    const password = req.body.password.trim();
+    if (password && password.length < 4) return res.status(400).json({ error: '会议密码至少 4 位' });
+    if (password) meeting.passwordHash = hashMeetingPassword(password);
+    else delete meeting.passwordHash;
+  }
+  if (req.body?.start || req.body?.title) {
+    const changed = meeting.participants.filter((id) => id !== req.user.id);
+    for (const id of changed) {
+      notify(id, { type: 'meeting', title: `会议更新：${meeting.title}`, body: `${new Date(meeting.start).toLocaleString('zh-CN')} · 房间号 ${meeting.roomCode}`, link: `/meetings/${meeting.id}` });
+    }
+  }
+  audit(req.user.id, '编辑会议', meeting.title, clientIp(req));
+  store.persist();
+  res.json({ meeting: publicMeeting(meeting) });
+});
+
+app.delete('/api/meetings/:id', auth, (req, res) => {
+  const index = data.meetings.findIndex((m) => m.id === req.params.id);
+  if (index < 0) return res.status(404).json({ error: '会议不存在' });
+  const meeting = data.meetings[index];
+  if (meeting.hostId !== req.user.id && !['admin', 'exec'].includes(req.user.role)) {
+    return res.status(403).json({ error: '仅主持人或管理员可删除会议' });
+  }
+  data.meetings.splice(index, 1);
+  audit(req.user.id, '删除会议', meeting.title, clientIp(req));
+  store.persist();
+  res.json({ ok: true, id: meeting.id });
 });
 
 app.post('/api/calls', auth, (req, res) => {
@@ -4625,9 +8343,10 @@ app.get('/api/search', auth, (req, res) => {
     messages: data.messages
       .filter((m) => convIds.has(m.conversationId) &&
         visibleMessagesFor(req.user, m.conversationId, [m]).length > 0 &&
-        !m.recalled && match(m.content))
+        !m.recalled && !m.burnAfterRead && match(m.content))
       .slice(-10)
-      .reverse(),
+      .reverse()
+      .map(sanitizeMessageForClient),
     documents: visibleDocumentsFor(req.user).filter((d) => match(d.title) || match(d.docNo)).slice(0, 6),
     announcements: visibleAnnouncementsFor(req.user).filter((a) => match(a.title) || match(a.content)).slice(0, 6),
     files: visibleDriveFor(req.user).filter((f) => match(f.name)).slice(0, 8),
@@ -4650,7 +8369,8 @@ app.get('/api/admin/stats', auth, (req, res) => {
     pendingDocuments: data.documents.filter((d) => !['已签发', '已归档'].includes(d.status)).length,
     storage,
     online: data.users.filter((u) => u.online).length,
-    audit: data.auditLogs.length
+    audit: data.auditLogs.length,
+    views: (data.viewLogs || []).length
   });
 });
 
@@ -4778,12 +8498,105 @@ app.get('/api/admin/audit/export', auth, (req, res) => {
   res.send('\uFEFF' + rows.join('\r\n'));
 });
 
+app.post('/api/content-view', auth, (req, res) => {
+  const type = String(req.body?.type || '').trim();
+  const contentId = String(req.body?.id || req.body?.contentId || '').trim();
+  if (!VIEW_TYPE_LABELS[type] || !contentId || contentId.length > 120) {
+    return res.status(400).json({ error: '浏览内容参数无效' });
+  }
+  if (!rateLimit(`content-view:${req.user.id}`, 300, 60 * 1000)) {
+    return res.status(429).json({ error: '记录过于频繁，请稍后再试' });
+  }
+  const resolved = resolveContentView(req.user, type, contentId);
+  if (!resolved) return res.status(404).json({ error: '内容不存在或无权查看' });
+  const logged = recordContentView(req.user, type, contentId, resolved.title, clientIp(req));
+  res.json({ ok: true, logged });
+});
+
 app.get('/api/admin/audit', auth, (req, res) => {
   if (req.user.role !== 'admin' && req.user.role !== 'exec') return res.status(403).json({ error: '无权访问' });
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 100));
   const offset = Math.max(0, Number(req.query.offset) || 0);
   const filtered = auditQueryFilter(req.query.q);
   res.json({ logs: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset });
+});
+
+function viewsQueryFilter(query = {}) {
+  const keyword = String(query.q || '').trim().toLowerCase();
+  const userId = String(query.userId || '').trim();
+  const type = String(query.type || '').trim();
+  return (data.viewLogs || []).filter((log) => {
+    if (userId && log.userId !== userId) return false;
+    if (type && log.type !== type) return false;
+    if (!keyword) return true;
+    const user = userById(log.userId);
+    return [log.title, log.typeLabel, log.type, log.contentId, log.ip, log.userId, user?.name, user?.username, user?.title]
+      .some((value) => String(value || '').toLowerCase().includes(keyword));
+  });
+}
+
+function viewLogVideoFor(log) {
+  if (!log || log.type !== 'video') return null;
+  return findVideoItem(log.contentId) || null;
+}
+
+app.get('/api/admin/views', auth, (req, res) => {
+  if (req.user.role !== 'admin' && req.user.role !== 'exec') return res.status(403).json({ error: '无权访问' });
+  const limit = Math.min(300, Math.max(1, Number(req.query.limit) || 100));
+  const offset = Math.max(0, Number(req.query.offset) || 0);
+  const filtered = viewsQueryFilter(req.query);
+  const logs = filtered.slice(offset, offset + limit).map((log) => {
+    const user = userById(log.userId);
+    const video = viewLogVideoFor(log);
+    return {
+      ...log,
+      userName: user?.name || log.userId,
+      userTitle: user?.title || '',
+      userUsername: user?.username || '',
+      ...(video ? {
+        videoUrl: `/api/videos/${encodeURIComponent(video.id)}/stream`,
+        sourceVideoUrl: video.video || ''
+      } : {})
+    };
+  });
+  res.json({
+    logs,
+    total: filtered.length,
+    limit,
+    offset,
+    types: Object.entries(VIEW_TYPE_LABELS).map(([value, label]) => ({ value, label }))
+  });
+});
+
+app.get('/api/admin/views/export', auth, (req, res) => {
+  if (req.user.role !== 'admin' && req.user.role !== 'exec') return res.status(403).json({ error: '无权访问' });
+  const logs = viewsQueryFilter(req.query);
+  const escape = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+  const rows = [
+    ['时间', '成员', '账号', '内容类型', '标题', '内容ID', '视频URL', 'IP'].map(escape).join(','),
+    ...logs.map((log) => {
+      const user = userById(log.userId);
+      const video = viewLogVideoFor(log);
+      return [
+        log.createdAt,
+        user?.name || log.userId,
+        user?.username || '',
+        log.typeLabel || VIEW_TYPE_LABELS[log.type] || log.type,
+        log.title,
+        log.contentId,
+        video ? (video.video || `/api/videos/${encodeURIComponent(video.id)}/stream`) : '',
+        log.ip
+      ].map(escape).join(',');
+    })
+  ];
+  audit(req.user.id, '导出浏览记录', `${logs.length} 条${req.query.q ? ` · 筛选 ${String(req.query.q).slice(0, 60)}` : ''}`, clientIp(req));
+  store.persist();
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename*=UTF-8''${encodeURIComponent(`wepo-content-views-${dateKey()}.csv`)}`
+  );
+  res.send('\uFEFF' + rows.join('\r\n'));
 });
 
 app.post('/api/admin/users', auth, (req, res) => {
@@ -4909,6 +8722,46 @@ app.patch('/api/admin/users/:id', auth, (req, res) => {  if (req.user.role !== '
   audit(req.user.id, '修改权限', `${target.name} · ${target.role} · ${target.status}${target.freezeReason ? ` · ${target.freezeReason}` : ''}`, clientIp(req));
   store.persist();
   res.json({ user: publicUser(target, req.user) });
+});
+
+/** 管理员重置成员密码：生成一次性随机初始密码，并让该成员所有登录会话立即失效。 */
+app.post('/api/admin/users/:id/reset-password', auth, (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: '无权操作' });
+  const target = userById(req.params.id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  if (target.id === req.user.id) return res.status(400).json({ error: '请在个人设置中修改自己的密码' });
+  const initialPassword = randomBytes(9).toString('base64url').slice(0, 10);
+  target.passwordHash = hashPassword(initialPassword);
+  target.mustChangePassword = true;
+  delete target.password;
+  const tokens = Object.entries(data.sessions)
+    .filter(([, session]) => session.userId === target.id)
+    .map(([token]) => token);
+  for (const token of tokens) {
+    delete data.sessions[token];
+    closeSessionSockets(token);
+  }
+  audit(req.user.id, '重置成员密码', `${target.name} · 清除 ${tokens.length} 个会话`, clientIp(req));
+  store.persist();
+  res.json({ user: publicUser(target, req.user), initialPassword, sessions: tokens.length });
+});
+
+/** 管理员强制成员下线：清除该成员所有登录会话与实时连接。 */
+app.post('/api/admin/users/:id/logout-all', auth, (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: '无权操作' });
+  const target = userById(req.params.id);
+  if (!target) return res.status(404).json({ error: '用户不存在' });
+  if (target.id === req.user.id) return res.status(400).json({ error: '不能强制当前登录账号下线' });
+  const tokens = Object.entries(data.sessions)
+    .filter(([, session]) => session.userId === target.id)
+    .map(([token]) => token);
+  for (const token of tokens) {
+    delete data.sessions[token];
+    closeSessionSockets(token);
+  }
+  audit(req.user.id, '强制成员下线', `${target.name} · ${tokens.length} 个会话`, clientIp(req));
+  store.persist();
+  res.json({ ok: true, sessions: tokens.length });
 });
 
 function departmentDescendants(rootId) {
@@ -5496,6 +9349,7 @@ app.get('/api/videos/:id/stream', auth, async (req, res, next) => {
 app.get('/api/videos/:id', auth, (req, res) => {
   const item = findVideoItem(req.params.id);
   if (!item) return res.status(404).json({ error: '视频不存在' });
+  recordContentView(req.user, 'video', item.id, contentViewTitleFor('video', item), clientIp(req));
   res.json({ video: serializeVideo(item, req.user.id) });
 });
 
@@ -5601,6 +9455,8 @@ const DEFAULT_APP_RELEASE = {
   notes: 'WEPO 安卓客户端首发版本',
   force: false,
   minSupportedVersionCode: 1,
+  maxSupportedVersionCode: 0,
+  targetUserIds: [],
   publishedAt: null
 };
 
@@ -5608,14 +9464,97 @@ function readAppRelease() {
   try {
     const raw = fs.readFileSync(appReleaseFile, 'utf8').replace(/^\uFEFF/, '');
     const parsed = JSON.parse(raw);
-    return { ...DEFAULT_APP_RELEASE, ...parsed, platform: 'android' };
+    return {
+      ...DEFAULT_APP_RELEASE,
+      ...parsed,
+      platform: 'android',
+      minSupportedVersionCode: Math.max(1, Number(parsed.minSupportedVersionCode) || 1),
+      maxSupportedVersionCode: Math.max(0, Number(parsed.maxSupportedVersionCode) || 0),
+      targetUserIds: Array.isArray(parsed.targetUserIds) ? parsed.targetUserIds.map(String).filter(Boolean) : []
+    };
   } catch {
     return { ...DEFAULT_APP_RELEASE };
   }
 }
 
+/** 对外版本清单：隐藏推送名单，避免泄露其他成员账号。 */
+function publicRelease(release) {
+  const { targetUserIds, ...pub } = release || {};
+  return pub;
+}
+
 app.get('/api/app/version', (_req, res) => {
+  res.json({ ...publicRelease(readAppRelease()), serverTime: new Date().toISOString() });
+});
+
+// 登录后的客户端获取更新：按推送名单过滤；未命中名单的用户收不到任何更新
+app.get('/api/app/update', auth, (req, res) => {
+  const release = readAppRelease();
+  const targets = Array.isArray(release.targetUserIds) ? release.targetUserIds.filter(Boolean) : [];
+  const eligible = targets.length === 0 || targets.includes(req.user.id);
+  if (!eligible) {
+    return res.json({
+      eligible: false,
+      platform: 'android',
+      versionCode: 0,
+      versionName: '',
+      minSupportedVersionCode: release.minSupportedVersionCode,
+      maxSupportedVersionCode: release.maxSupportedVersionCode,
+      force: false,
+      notes: '',
+      apkUrl: null,
+      size: 0,
+      sha256: ''
+    });
+  }
+  res.json({
+    ...publicRelease(release),
+    eligible: true,
+    apkUrl: release.apkUrl || '/downloads/wepo-android.apk'
+  });
+});
+
+// 管理员读取完整版本配置（含推送名单）
+app.get('/api/app/release-config', auth, (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: '仅管理员可查看版本配置' });
   res.json({ ...readAppRelease(), serverTime: new Date().toISOString() });
+});
+
+// 管理员随时调整最低/最高可用版本与推送名单
+app.patch('/api/app/policy', auth, (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: '仅管理员可修改版本策略' });
+  const current = readAppRelease();
+  const body = req.body || {};
+  let minSupported = current.minSupportedVersionCode;
+  let maxSupported = current.maxSupportedVersionCode;
+  if (body.minSupportedVersionCode !== undefined) {
+    const n = Number(body.minSupportedVersionCode);
+    if (!Number.isInteger(n) || n < 1) return res.status(400).json({ error: '最低可用版本必须为正整数' });
+    minSupported = n;
+  }
+  if (body.maxSupportedVersionCode !== undefined) {
+    const n = Number(body.maxSupportedVersionCode);
+    if (!Number.isInteger(n) || n < 0) return res.status(400).json({ error: '最高可用版本必须为非负整数（0 表示不限制）' });
+    maxSupported = n;
+  }
+  if (maxSupported > 0 && maxSupported < minSupported) {
+    return res.status(400).json({ error: '最高可用版本不能低于最低可用版本' });
+  }
+  let targetUserIds = current.targetUserIds;
+  if (Array.isArray(body.targetUserIds)) {
+    targetUserIds = [...new Set(body.targetUserIds.map((id) => String(id)).filter((id) => userById(id) && userById(id).role !== 'bot'))];
+  }
+  const next = {
+    ...current,
+    minSupportedVersionCode: minSupported,
+    maxSupportedVersionCode: maxSupported,
+    targetUserIds
+  };
+  fs.writeFileSync(appReleaseFile, JSON.stringify(next, null, 2));
+  audit(req.user.id, '修改版本策略', `最低 ${minSupported} · 最高 ${maxSupported || '不限'} · 推送名单 ${targetUserIds.length ? targetUserIds.length + '人' : '全员'}`, clientIp(req));
+  store.persist();
+  sendToUsers([...sockets.keys()], { type: 'app:update', ...publicRelease(next) });
+  res.json({ ...next, serverTime: new Date().toISOString() });
 });
 
 app.post('/api/app/release', auth, async (req, res, next) => {
@@ -5633,7 +9572,7 @@ app.post('/api/app/release', auth, async (req, res, next) => {
   let sha256 = String(body.sha256 || '');
   const apkUrl = String(body.apkUrl || '/downloads/wepo-android.apk');
   try {
-    // 安装包由全球加速（GA）分发，不再写入 COS；这里只同步本地文件的大小与哈希。
+    // 安装包保存在本机 releases 目录；发布时读取本地安装包的大小与 SHA-256。
     const localApk = path.join(releaseDir, 'wepo-android.apk');
     if (fs.existsSync(localApk)) {
       size = fs.statSync(localApk).size;
@@ -5652,86 +9591,24 @@ app.post('/api/app/release', auth, async (req, res, next) => {
     sha256,
     force: Boolean(body.force),
     minSupportedVersionCode: Math.max(1, Number(body.minSupportedVersionCode) || 1),
+    maxSupportedVersionCode: body.maxSupportedVersionCode !== undefined
+      ? Math.max(0, Number(body.maxSupportedVersionCode) || 0)
+      : (Number(readAppRelease().maxSupportedVersionCode) || 0),
+    targetUserIds: Array.isArray(body.targetUserIds)
+      ? [...new Set(body.targetUserIds.map((id) => String(id)).filter((id) => userById(id) && userById(id).role !== 'bot'))]
+      : readAppRelease().targetUserIds,
     publishedAt: new Date().toISOString()
   };
+  if (release.maxSupportedVersionCode > 0 && release.maxSupportedVersionCode < release.minSupportedVersionCode) {
+    return res.status(400).json({ error: '最高可用版本不能低于最低可用版本' });
+  }
   fs.writeFileSync(appReleaseFile, JSON.stringify(release, null, 2));
   audit(req.user.id, '发布客户端版本', `${release.versionName} (${release.versionCode})`, clientIp(req));
   store.persist();
-  res.json(release);
-  syncReleaseToGa(release).catch((error) => {
-    console.error(JSON.stringify({ level: 'error', msg: '同步客户端版本到全球加速失败', error: error.message }));
-  });
+  res.json(publicRelease(release));
+  // 实时推送新版本到在线客户端（WS app:update），客户端收到后立即弹出更新提示
+  sendToUsers([...sockets.keys()], { type: 'app:update', ...publicRelease(release) });
 });
-
-// 把版本清单与安装包同步到全球加速服务器，App 的更新检查与下载都从该服务器获取。
-const GA_RELEASE_SECRET = process.env.WEPO_RELEASE_SECRET || '';
-
-function gaAbsoluteApkUrl(apkUrl) {
-  const raw = String(apkUrl || '/downloads/wepo-android.apk');
-  if (/^https?:\/\//i.test(raw)) return raw;
-  // 任何安装包路径都落到 GA 的下载地址，避免再绕回 OA/COS。
-  if (raw.startsWith('/api/') || raw === '/downloads/wepo-android.apk') {
-    return `${ACCEL_BASE}/downloads/wepo-android.apk`;
-  }
-  return `${ACCEL_BASE}/${raw.replace(/^\/+/, '')}`;
-}
-
-function gaRequest(method, pathname, headers, body) {
-  return new Promise((resolve, reject) => {
-    const target = new URL(`${ACCEL_BASE}${pathname}`);
-    const req = https.request(
-      {
-        hostname: target.hostname,
-        port: target.port || 443,
-        path: target.pathname + target.search,
-        method,
-        headers
-      },
-      (res) => {
-        let text = '';
-        res.on('data', (chunk) => (text += chunk));
-        res.on('end', () => {
-          if (res.statusCode >= 200 && res.statusCode < 300) resolve(text);
-          else reject(new Error(`全球加速返回 ${res.statusCode}: ${text.slice(0, 120)}`));
-        });
-      }
-    );
-    req.on('error', reject);
-    req.setTimeout(120000, () => req.destroy(new Error('全球加速请求超时')));
-    if (body) req.write(body);
-    req.end();
-  });
-}
-
-function uploadApkToGa(filePath, size) {
-  return new Promise((resolve, reject) => {
-    const target = new URL(`${ACCEL_BASE}/api/app/apk`);
-    const req = https.request(
-      {
-        hostname: target.hostname,
-        port: target.port || 443,
-        path: target.pathname,
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/vnd.android.package-archive',
-          'Content-Length': size,
-          'X-Wepo-Release-Secret': GA_RELEASE_SECRET
-        }
-      },
-      (res) => {
-        let text = '';
-        res.on('data', (chunk) => (text += chunk));
-        res.on('end', () => {
-          if (res.statusCode >= 200 && res.statusCode < 300) resolve(text);
-          else reject(new Error(`安装包上传失败 ${res.statusCode}: ${text.slice(0, 120)}`));
-        });
-      }
-    );
-    req.on('error', reject);
-    req.setTimeout(600000, () => req.destroy(new Error('安装包上传超时')));
-    fs.createReadStream(filePath).pipe(req);
-  });
-}
 
 function sha256File(filePath) {
   return new Promise((resolve, reject) => {
@@ -5743,56 +9620,150 @@ function sha256File(filePath) {
   });
 }
 
-async function syncReleaseToGa(release) {
-  if (!GA_RELEASE_SECRET) return;
-  const rawApkUrl = String(release.apkUrl || '');
-  const isLocal = !/^https?:\/\//i.test(rawApkUrl);
-  let size = Number(release.size) || 0;
-  let sha256 = String(release.sha256 || '');
-  if (isLocal) {
-    // 所有安装包统一上传到全球加速（GA），不再使用 COS。
-    const localApk = rawApkUrl.startsWith('/api/app/apk')
-      ? path.join(releaseDir, 'wepo-android.apk')
-      : path.join(releaseDir, path.basename(rawApkUrl));
-    if (!fs.existsSync(localApk) || !fs.statSync(localApk).isFile()) {
-      throw new Error('本地安装包不存在，无法同步到全球加速');
-    }
-    size = fs.statSync(localApk).size;
-    sha256 = await sha256File(localApk);
-    await uploadApkToGa(localApk, size);
-  }
-  const payload = JSON.stringify({
-    ...release,
-    size,
-    sha256,
-    apkUrl: gaAbsoluteApkUrl(release.apkUrl)
-  });
-  await gaRequest(
-    'POST',
-    '/api/app/release',
-    {
-      'Content-Type': 'application/json',
-      'Content-Length': Buffer.byteLength(payload),
-      'X-Wepo-Release-Secret': GA_RELEASE_SECRET
-    },
-    payload
-  );
-  console.log(JSON.stringify({ level: 'info', msg: '客户端版本已同步到全球加速', versionCode: release.versionCode }));
+/* ------------------------------ 全局热更新运营配置 ------------------------------ */
+
+const HOT_LIST_KEYS = ['popups', 'banners', 'floating', 'entries'];
+
+/** 判断单条运营内容是否对当前用户/版本/平台/时间生效（服务端裁剪 + 客户端二次校验）。 */
+function hotTargetVisible(item, user, query = {}) {
+  if (!item || typeof item !== 'object' || item.enabled === false) return false;
+  const now = Date.now();
+  const start = item.startAt ? Date.parse(item.startAt) : NaN;
+  if (Number.isFinite(start) && now < start) return false;
+  const end = item.endAt ? Date.parse(item.endAt) : NaN;
+  if (Number.isFinite(end) && now > end) return false;
+  const versionCode = Number(query.versionCode || 0);
+  const minVersion = Number(item.minVersionCode || 0);
+  const maxVersion = Number(item.maxVersionCode || 0);
+  if (minVersion > 0 && versionCode > 0 && versionCode < minVersion) return false;
+  if (maxVersion > 0 && versionCode > 0 && versionCode > maxVersion) return false;
+  const platforms = Array.isArray(item.platforms) ? item.platforms.map((v) => String(v).toLowerCase()) : [];
+  if (platforms.length && query.platform && !platforms.includes(String(query.platform).toLowerCase())) return false;
+  const roles = Array.isArray(item.roles) ? item.roles.map((v) => String(v).toLowerCase()) : [];
+  if (roles.length && (!user || !roles.includes(String(user.role || '').toLowerCase()))) return false;
+  const userIds = Array.isArray(item.userIds) ? item.userIds.map(String) : [];
+  if (userIds.length && (!user || !userIds.includes(user.id))) return false;
+  const depts = Array.isArray(item.depts) ? item.depts.map(String) : [];
+  if (depts.length && (!user || !depts.includes(String(user.deptId || '')))) return false;
+  return true;
 }
 
+/** 对客户端输出当前有效配置：按用户裁剪并移除白名单字段，避免泄露其他用户 ID。 */
+function publicHotConfig(cfg, user, query = {}) {
+  const base = cfg && typeof cfg === 'object' ? cfg : {};
+  const strip = (item) => {
+    if (!item || typeof item !== 'object') return item;
+    const copy = { ...item };
+    delete copy.userIds;
+    delete copy.depts;
+    delete copy.roles;
+    delete copy.platforms;
+    return copy;
+  };
+  const out = {
+    enabled: base.enabled !== false,
+    version: Number(base.version || 0),
+    updatedAt: base.updatedAt || null,
+    splash: hotTargetVisible(base.splash, user, query) ? strip(base.splash) : null,
+    festival: hotTargetVisible(base.festival, user, query) ? strip(base.festival) : null,
+    chatBackground: base.chatBackground && base.chatBackground.enabled !== false ? base.chatBackground : null,
+    flags: base.flags && typeof base.flags === 'object' ? base.flags : {},
+    texts: base.texts && typeof base.texts === 'object' ? base.texts : {}
+  };
+  for (const key of HOT_LIST_KEYS) {
+    const list = Array.isArray(base[key]) ? base[key] : [];
+    out[key] = list.filter((item) => hotTargetVisible(item, user, query)).map(strip);
+  }
+  return out;
+}
+
+/** 公开配置拉取：带登录态时按用户定向裁剪，未登录只返回无用户定向的公共内容。 */
+app.get('/api/app/config', (req, res) => {
+  const token = tokenOf(req);
+  const session = token && data.sessions[token];
+  const expired = session && session.expiresAt && session.expiresAt < Date.now();
+  const user = session && !expired ? userById(session.userId) : null;
+  const query = req.query || {};
+  const config = publicHotConfig(data.hotConfig, user, query);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ config, version: config.version, serverTime: new Date().toISOString() });
+});
+
+/** 运营位曝光/点击/关闭事件回传（仅保留最近 2000 条，不落盘，避免高频写）。 */
+app.post('/api/app/config/events', (req, res) => {
+  if (!rateLimit(`app-events:${clientIp(req)}`, 120, 60 * 1000)) {
+    return res.status(429).json({ error: '请求过于频繁，请稍后再试' });
+  }
+  const token = tokenOf(req);
+  const session = token && data.sessions[token];
+  const user = session ? userById(session.userId) : null;
+  const body = req.body || {};
+  const kind = String(body.kind || '').slice(0, 24);
+  const id = String(body.id || '').slice(0, 80);
+  const action = String(body.action || '').slice(0, 24);
+  if (kind && id && action) {
+    data.hotEvents.unshift({
+      id: randomUUID(),
+      kind,
+      configId: id,
+      action,
+      userId: user ? user.id : null,
+      at: new Date().toISOString()
+    });
+    if (data.hotEvents.length > 2000) data.hotEvents.length = 2000;
+  }
+  res.json({ ok: true });
+});
+
+/** 管理后台读取完整热更新配置（含定向白名单）与最近事件。 */
+app.get('/api/admin/app-config', auth, (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: '无权访问' });
+  res.json({ config: data.hotConfig, events: data.hotEvents.slice(0, 200) });
+});
+
+/** 管理后台更新热更新配置：版本号自增、落盘、审计，并通过 WS 广播 app:config 让在线客户端即时生效。 */
+app.put('/api/admin/app-config', auth, (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: '无权操作' });
+  const body = req.body && typeof req.body === 'object' && req.body.config && typeof req.body.config === 'object'
+    ? req.body.config
+    : req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return res.status(400).json({ error: '配置格式不正确' });
+  }
+  if (JSON.stringify(body).length > 1024 * 1024) {
+    return res.status(413).json({ error: '配置过大，请使用图片/页面链接而非内联超大素材' });
+  }
+  const previousVersion = Number(data.hotConfig?.version || 0);
+  const next = {
+    enabled: body.enabled !== false,
+    version: Date.now(),
+    updatedAt: new Date().toISOString(),
+    splash: body.splash && typeof body.splash === 'object' ? body.splash : null,
+    popups: Array.isArray(body.popups) ? body.popups : [],
+    banners: Array.isArray(body.banners) ? body.banners : [],
+    festival: body.festival && typeof body.festival === 'object' ? body.festival : null,
+    chatBackground: body.chatBackground && typeof body.chatBackground === 'object' ? body.chatBackground : null,
+    floating: Array.isArray(body.floating) ? body.floating : [],
+    entries: Array.isArray(body.entries) ? body.entries : [],
+    flags: body.flags && typeof body.flags === 'object' ? body.flags : {},
+    texts: body.texts && typeof body.texts === 'object' ? body.texts : {}
+  };
+  data.hotConfig = next;
+  store.persist();
+  audit(req.user.id, '更新热更新配置', `version ${previousVersion} → ${next.version}`, clientIp(req));
+  sendToUsers([...sockets.keys()], { type: 'app:config', version: next.version });
+  res.json({ config: next });
+});
+
 app.get('/api/app/apk', (req, res) => {
-  // 兼容旧清单：安装包始终由全球加速服务器分发。
-  res.redirect(302, `${ACCEL_BASE}/downloads/wepo-android.apk`);
+  // 兼容旧清单：跳转到本机下载路由。
+  res.redirect(302, '/downloads/wepo-android.apk');
 });
 
 app.get('/downloads/:file', (req, res) => {
   const name = path.basename(String(req.params.file || ''));
-  // 安装包统一由全球加速服务器分发；旧版本客户端仍请求本机，这里直接跳转。
-  if (name === 'wepo-android.apk') {
-    return res.redirect(302, `${ACCEL_BASE}/downloads/${name}`);
-  }
   const filePath = path.join(releaseDir, name);
-  if (!filePath.startsWith(releaseDir) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+  if (!name || !filePath.startsWith(releaseDir) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
     return res.status(404).json({ error: '文件不存在' });
   }
   const isApk = name.toLowerCase().endsWith('.apk');
@@ -5853,6 +9824,15 @@ app.use((err, req, res, next) => {
 });
 
 const server = http.createServer(app);
+// 连接与请求超时：避免慢连接/半开连接长期占用线程；上传大文件仍需 120 秒窗口。
+server.headersTimeout = 30_000;
+server.requestTimeout = 120_000;
+server.keepAliveTimeout = 75_000;
+server.maxRequestsPerSocket = 0;
+server.on('connection', (socket) => {
+  // 关闭 Nagle 算法，降低小包响应延迟（OA 接口响应更快）
+  try { socket.setNoDelay(true); } catch { /* ignore */ }
+});
 const wss = new WebSocketServer({ server, path: '/ws' });
 
 function sessionForToken(token) {
@@ -5872,6 +9852,10 @@ function handleWsConnection(ws, req) {
     return;
   }
   const { user } = resolved;
+  if (isShadowDisabled(user)) {
+    ws.close(1011, SHADOW_ERROR_MESSAGE);
+    return;
+  }
   const userId = user.id;
   socketTokens.set(ws, url.searchParams.get('token'));
   ws.sessionToken = url.searchParams.get('token');
@@ -5881,8 +9865,25 @@ function handleWsConnection(ws, req) {
   });
   if (!sockets.has(userId)) sockets.set(userId, new Set());
   sockets.get(userId).add(ws);
+  // 新连接（含快速重连）取消待执行的离线计时，在线状态保持稳定
+  const pendingOffline = presenceOfflineTimers.get(userId);
+  if (pendingOffline) {
+    clearTimeout(pendingOffline);
+    presenceOfflineTimers.delete(userId);
+  }
+  const wasOnline = user.online === true;
   user.online = true;
-  broadcastPresence(user, true);
+  if (!wasOnline) broadcastPresence(user, true);
+
+  // 成员上线后第一时间补推未处理的远程定位请求（离线期间管理员发起的；不自动失效）
+  const pendingLocationRequests = data.locationRequests.filter(
+    (r) => r.targetId === userId && r.status === 'pending'
+  );
+  if (pendingLocationRequests.length) {
+    sendToUsers([userId], { type: 'location:pending', requests: pendingLocationRequests.map(publicLocationRequest) });
+  }
+  // 每天首次登录/上线后由 AI 主动发送一条智能关心消息（当天已发则跳过）
+  scheduleProactiveCare(user);
 
   ws.on('message', (raw) => {
     let payload;
@@ -6010,14 +10011,26 @@ function handleWsConnection(ws, req) {
     sockets.get(userId)?.delete(ws);
     if (!sockets.get(userId)?.size) {
       sockets.delete(userId);
-      const u = userById(userId);
-      if (u) u.online = false;
-      if (u) broadcastPresence(u, false);
+      // 会议/通话房间立即清理，不等在线状态宽限期
       for (const [roomId, room] of rtcRooms) {
         if (room.delete(userId)) {
           for (const peerId of room) sendToUsers([peerId], { type: 'rtc:peer-left', roomId, userId });
           if (room.size === 0) rtcRooms.delete(roomId);
         }
+      }
+      // 移动网络/后台切换常导致短暂断线重连：延迟 8 秒再广播离线，
+      // 期间重新连上则取消离线广播，在线状态不再“时而在线时而掉线”。
+      if (!presenceOfflineTimers.has(userId)) {
+        const timer = setTimeout(() => {
+          presenceOfflineTimers.delete(userId);
+          if (sockets.has(userId) && sockets.get(userId).size) return;
+          const u = userById(userId);
+          if (u && u.online) {
+            u.online = false;
+            broadcastPresence(u, false);
+          }
+        }, 8000);
+        presenceOfflineTimers.set(userId, timer);
       }
     }
   });
@@ -6029,18 +10042,19 @@ const httpsPfxPath = process.env.WEPO_TLS_PFX || path.join(rootDir, 'certs', 'we
 let httpsServer = null;
 let wssTls = null;
 if (fs.existsSync(httpsPfxPath)) {
-  // 不再内置口令兜底：证书口令必须由部署环境显式提供，避免默认口令泄露后复用。
-  const tlsPassphrase = process.env.WEPO_TLS_PASSPHRASE;
-  if (!tlsPassphrase) {
-    throw new Error('检测到 WEPO_TLS_PFX 证书，但未配置 WEPO_TLS_PASSPHRASE');
-  }
   httpsServer = https.createServer(
     {
       pfx: fs.readFileSync(httpsPfxPath),
-      passphrase: tlsPassphrase
+      passphrase: process.env.WEPO_TLS_PASSPHRASE || 'wepo2026'
     },
     app
   );
+  httpsServer.headersTimeout = 30_000;
+  httpsServer.requestTimeout = 120_000;
+  httpsServer.keepAliveTimeout = 75_000;
+  httpsServer.on('connection', (socket) => {
+    try { socket.setNoDelay(true); } catch { /* ignore */ }
+  });
   wssTls = new WebSocketServer({ server: httpsServer, path: '/ws' });
   wssTls.on('connection', handleWsConnection);
   httpsServer.listen(HTTPS_PORT, HOST, () => {
@@ -6052,8 +10066,15 @@ setInterval(() => {
   for (const set of sockets.values()) {
     for (const ws of set) {
       if (ws.isAlive === false) {
-        ws.terminate();
-        continue;
+        // 弱网/大文件上传时上行拥塞可能延迟 pong：容忍连续 5 次（约 150 秒）无 pong 才断开，
+        // 避免客户端正在发视频/图片时被服务端误判离线掐断。
+        ws.missedPongs = (ws.missedPongs || 0) + 1;
+        if (ws.missedPongs >= 5) {
+          ws.terminate();
+          continue;
+        }
+      } else {
+        ws.missedPongs = 0;
       }
       ws.isAlive = false;
       if (ws.readyState === 1) ws.ping();
@@ -6078,21 +10099,148 @@ setInterval(() => {
 function shutdown(signal) {
   console.log(`[wepo] 收到 ${signal}，开始优雅退出`);
   simulationRuntime?.stop?.();
+  try { asrWorker?.kill('SIGTERM'); } catch { /* ignore */ }
   for (const ws of wss.clients) ws.close(1001, 'server shutting down');
   if (wssTls) for (const ws of wssTls.clients) ws.close(1001, 'server shutting down');
   if (httpsServer) httpsServer.close();
-  server.close(() => {
-    store.flush();
-    console.log('[wepo] 已停止');
+  let finished = false;
+  const finishShutdown = () => {
+    if (finished) return;
+    finished = true;
+    try { store.flush(); } catch { /* ignore */ }
+    try { console.log('[wepo] 已停止'); } catch { /* ignore */ }
     process.exit(0);
-  });
-  setTimeout(() => process.exit(1), 10000).unref();
+  };
+  server.close(finishShutdown);
+  if (httpsServer) httpsServer.close(finishShutdown);
+  // 快速释放空闲 keep-alive 连接，避免优雅退出被长连接拖到超时（10 秒）导致 systemd 判定失败。
+  try { server.closeIdleConnections?.(); } catch { /* ignore */ }
+  try { httpsServer?.closeIdleConnections?.(); } catch { /* ignore */ }
+  setTimeout(() => {
+    try { server.closeAllConnections?.(); } catch { /* ignore */ }
+    try { httpsServer?.closeAllConnections?.(); } catch { /* ignore */ }
+    finishShutdown();
+  }, 1200).unref();
+  setTimeout(() => process.exit(0), 8000).unref();
 }
 
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
 ensureSeedFiles();
+
+async function loadFileBufferForSim(fileId) {
+  const item = data.drive.find((file) => file.id === fileId && file.type === 'file');
+  if (!item) return null;
+  const local = path.join(store.uploadDir, String(item.storedName || ''));
+  try {
+    if (item.storedName && fs.existsSync(local)) return fs.readFileSync(local);
+  } catch {
+    /* 回退 COS */
+  }
+  try {
+    const cos = cosStorage();
+    if (item.cosKey && cos.enabled()) return await cos.getBuffer(item.cosKey);
+  } catch (error) {
+    console.error('[wepo] 读取附件失败', error.message);
+  }
+  return null;
+}
+
+async function createFileForSim({ ownerId, name, buffer, mime, ext, visibility = 'conversation', source = 'message', savedToDrive = false }) {
+  const validated = validateFileNameAndMime(name, mime);
+  if (validated.error) throw new Error(validated.error);
+  const storedName = randomUUID() + '.' + validated.ext;
+  // 所有生成的文件统一写入腾讯云 COS；仅在 COS 写入异常时回退本地，避免群里图片/文档打不开。
+  const cos = cosStorage();
+  let cosKey = '';
+  if (cos.enabled()) {
+    try {
+      const key = cos.keyFor(storedName, ownerId);
+      await cos.putBuffer(key, buffer, validated.mime);
+      cosKey = key;
+    } catch (error) {
+      console.error('[wepo] AI 文件写入 COS 失败，回退本地存储', error.message);
+      cosKey = '';
+    }
+  }
+  if (!cosKey) fs.writeFileSync(path.join(store.uploadDir, storedName), buffer);
+  const item = createStoredFile({
+    ownerId,
+    name: validated.baseName,
+    size: buffer.length,
+    mime: validated.mime,
+    ext: validated.ext,
+    storedName,
+    cosKey,
+    parentId: null,
+    visibility,
+    source,
+    savedToDrive,
+    sha256: createHash('sha256').update(buffer).digest('hex')
+  });
+  if (!cosKey) {
+    item.cosKey = '';
+    item.storageClass = 'LOCAL';
+  }
+  store.persist();
+  return item;
+}
+
+function ensureDirectConversationForSim(a, b) {
+  const existed = data.conversations.find(
+    (conv) => conv.type === 'direct' && conv.memberIds.length === 2
+      && conv.memberIds.includes(a) && conv.memberIds.includes(b)
+  );
+  if (existed) {
+    existed.hiddenFor = (existed.hiddenFor || []).filter((id) => id !== a && id !== b);
+    return existed;
+  }
+  const conv = {
+    id: 'c' + randomUUID().slice(0, 8),
+    type: 'direct',
+    name: userById(b)?.name || '会话',
+    ownerId: a,
+    memberIds: [a, b],
+    memberCount: 2,
+    description: '',
+    pinned: [],
+    muted: [],
+    createdAt: new Date().toISOString()
+  };
+  data.conversations.unshift(conv);
+  store.persist();
+  return conv;
+}
+
+function acceptFriendRequestForSim(requestId) {
+  const request = data.friendRequests.find((item) => item.id === requestId);
+  if (!request || request.status !== 'pending') return { ok: false, error: '该申请已处理' };
+  request.status = 'accepted';
+  request.updatedAt = new Date().toISOString();
+  const key = friendKey(request.from, request.to);
+  if (!friendshipOf(request.from, request.to)) {
+    data.friendships.push({
+      id: 'fs' + randomUUID().slice(0, 10),
+      key,
+      userA: request.from,
+      userB: request.to,
+      createdAt: new Date().toISOString()
+    });
+  }
+  for (const [userId, otherId] of [[request.from, request.to], [request.to, request.from]]) {
+    notify(userId, {
+      type: 'friend',
+      title: '好友申请已通过',
+      body: `${userById(otherId)?.name || '对方'} 已成为你的好友，现在可以发起新的单聊`,
+      link: `/contacts?friend=${otherId}`,
+      simulated: true
+    });
+    sendFriendState(userId);
+  }
+  store.persist();
+  return { ok: true };
+}
 
 simulationRuntime = installSimulation({  data,
   store,
@@ -6104,7 +10252,12 @@ simulationRuntime = installSimulation({  data,
   broadcastApproval,
   userById,
   deptNameOf,
-  conversationVisibleTo
+  conversationVisibleTo,
+  dataDir: store.dataDir,
+  loadFileBuffer: loadFileBufferForSim,
+  createFile: createFileForSim,
+  ensureDirectConversation: ensureDirectConversationForSim,
+  acceptFriendRequest: acceptFriendRequestForSim
 });
 
 server.listen(PORT, HOST, () => {

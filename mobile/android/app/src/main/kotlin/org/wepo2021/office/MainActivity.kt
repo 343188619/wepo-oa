@@ -113,15 +113,7 @@ class MainActivity : ComponentActivity() {
             intent.clipData = null
             return
         }
-        // 桌面小组件 / 控制中心磁贴的快捷入口：accel → 打开加速页，accel-start → 打开并自动走开启流程
-        val deepLink = intent.getStringExtra("deepLink")?.trim()?.lowercase()
-        val shortcutLink = when (deepLink) {
-            "accel" -> "/accel"
-            "accel-start" -> "/accel-start"
-            else -> null
-        }
-        val link = shortcutLink
-            ?: intent.getStringExtra(WepoNotifications.EXTRA_LINK)
+        val link = intent.getStringExtra(WepoNotifications.EXTRA_LINK)
             ?: intent.dataString?.takeIf { it.startsWith("/") }
         WeDeepLinks.post(link)
         intent.removeExtra(WepoNotifications.EXTRA_LINK)

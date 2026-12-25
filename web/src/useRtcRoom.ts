@@ -7,6 +7,52 @@ const FALLBACK_ICE_SERVERS: RTCIceServer[] = [
   { urls: ['stun:stun.miwifi.com:3478', 'stun:stun.qq.com:3478'] }
 ];
 
+/** 音视频通话采集约束：720p/30fps 高清画面 + 语音优化音频，避免默认 480p 导致画面模糊。 */
+export function callMediaConstraints(mode: 'audio' | 'video'): MediaStreamConstraints {
+  const audio: MediaTrackConstraints = {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+    channelCount: 1,
+    sampleRate: 48000
+  };
+  if (mode === 'audio') return { audio };
+  return {
+    audio,
+    video: {
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+      frameRate: { ideal: 30, max: 30 },
+      facingMode: 'user'
+    }
+  };
+}
+
+/** 提高编码码率与帧率上限，并设置内容提示，显著改善视频清晰度与流畅度。 */
+export async function tuneRtcSenders(pc: RTCPeerConnection) {
+  for (const sender of pc.getSenders()) {
+    const track = sender.track;
+    if (!track) continue;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+      if (track.kind === 'video') {
+        params.encodings[0].maxBitrate = 2_000_000;
+        params.encodings[0].maxFramerate = 30;
+        params.encodings[0].scaleResolutionDownBy = 1;
+        params.degradationPreference = 'balanced';
+        try { track.contentHint = 'motion'; } catch { /* ignore */ }
+      } else if (track.kind === 'audio') {
+        params.encodings[0].maxBitrate = 64_000;
+        try { track.contentHint = 'speech'; } catch { /* ignore */ }
+      }
+      await sender.setParameters(params);
+    } catch {
+      /* 部分旧内核不支持 setParameters 时忽略 */
+    }
+  }
+}
+
 export function useRtcRoom(roomId: string | null, localStream: MediaStream | null) {
   const { sendWs, onWsEvent, wsState } = useApp();
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
@@ -62,12 +108,14 @@ export function useRtcRoom(roomId: string | null, localStream: MediaStream | nul
       if (existed) return existed;
       const pc = new RTCPeerConnection({
         iceServers,
-        iceCandidatePoolSize: 8,
-        bundlePolicy: 'max-bundle'
+        iceCandidatePoolSize: 2,
+        bundlePolicy: 'max-bundle',
+        rtcpMuxPolicy: 'require'
       });
       pcs.set(peerId, pc);
       setStates((prev) => ({ ...prev, [peerId]: 'connecting' }));
       localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
+      void tuneRtcSenders(pc);
 
       pc.onicecandidate = (event) => {
         if (event.candidate) {
@@ -102,6 +150,7 @@ export function useRtcRoom(roomId: string | null, localStream: MediaStream | nul
             pc.createOffer({ iceRestart: true })
               .then((offer) => pc.setLocalDescription(offer))
               .then(() => {
+                void tuneRtcSenders(pc);
                 if (pc.localDescription) {
                   sendWs({ type: 'rtc:offer', roomId, to: peerId, sdp: pc.localDescription.toJSON() });
                 }
@@ -141,6 +190,7 @@ export function useRtcRoom(roomId: string | null, localStream: MediaStream | nul
         pc.createOffer()
           .then((offer) => pc.setLocalDescription(offer))
           .then(() => {
+            void tuneRtcSenders(pc);
             if (pc.localDescription) {
               sendWs({ type: 'rtc:offer', roomId, to: peerId, sdp: pc.localDescription.toJSON() });
             }
@@ -183,6 +233,7 @@ export function useRtcRoom(roomId: string | null, localStream: MediaStream | nul
           await flushIce(event.from, pc);
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
+          void tuneRtcSenders(pc);
           if (pc.localDescription) {
             sendWs({ type: 'rtc:answer', roomId, to: event.from, sdp: pc.localDescription.toJSON() });
           }
@@ -231,6 +282,7 @@ export function useRtcRoom(roomId: string | null, localStream: MediaStream | nul
       const videoSender = pc.getSenders().find((item) => item.track?.kind === 'video');
       if (videoSender) {
         await videoSender.replaceTrack(track).catch(() => undefined);
+        await tuneRtcSenders(pc);
         continue;
       }
       const idleSender = pc.getSenders().find((item) => !item.track);

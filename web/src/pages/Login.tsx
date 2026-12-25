@@ -4,6 +4,7 @@ import { motion } from 'framer-motion';
 import { ArrowRight, ArrowUpRight, Lock, ShieldCheck, Smartphone, Zap } from 'lucide-react';
 import { sendLoginSms } from '../api';
 import { useApp } from '../store';
+import { desktop } from '../desktop';
 import { Btn, Field, Input } from '../components/UI';
 
 export default function Login() {
@@ -195,23 +196,25 @@ export default function Login() {
             </Btn>
           </form>
 
-          <Link className="login-app-link" to="/download">
-            <span className="login-app-icon">
-              <Smartphone size={16} />
-            </span>
-            <span className="login-app-text">
-              <strong>下载 WEPO 移动端</strong>
-              <span className="mono">ANDROID APP · 全球加速下载</span>
-            </span>
-            <ArrowUpRight size={15} className="login-app-arrow" />
-          </Link>
+          {!desktop() ? (
+            <Link className="login-app-link" to="/download">
+              <span className="login-app-icon">
+                <Smartphone size={16} />
+              </span>
+              <span className="login-app-text">
+                <strong>下载 WEPO 移动端</strong>
+                <span className="mono">ANDROID APP · 官方下载</span>
+              </span>
+              <ArrowUpRight size={15} className="login-app-arrow" />
+            </Link>
+          ) : null}
 
           <div className="login-foot">
             <span><Lock size={10} /> E2E READY</span>
             <span><ShieldCheck size={10} /> 安全加固</span>
             <span><Zap size={10} /> REALTIME</span>
           </div>
-          <p className="muted" style={{ fontSize: 10, textAlign: 'center', marginTop: 12 }}>
+          <p className="muted" style={{ fontSize: 12, textAlign: 'center', marginTop: 12 }}>
             没有账号？请联系管理员获取注册链接。
           </p>
           <p className="login-contact">

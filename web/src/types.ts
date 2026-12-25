@@ -19,6 +19,7 @@ export interface User {
   email: string;
   phone: string;
   avatarTone: number;
+  verified?: boolean;
   avatarUrl?: string;
   coverUrl?: string;
   gender?: '男' | '女' | '其他' | string;
@@ -29,6 +30,10 @@ export interface User {
   storageQuota?: number;
   storageUsed?: number;
   settings?: Record<string, unknown>;
+  freezeReason?: string;
+  frozenAt?: string;
+  frozenUntil?: string;
+  freezeDept?: string;
 }
 
 export interface Department {
@@ -48,16 +53,24 @@ export interface Conversation {
   memberCount: number;
   description?: string;
   announcement?: string;
+  avatarUrl?: string;
   allHands?: boolean;
   departmentId?: string;
   adminIds?: string[];
   pinned: string[];
   muted: string[];
+  /** 开启“对方水印与禁止截屏”的成员 id 列表：会话内其他成员应禁止截屏；网页版无法防截屏，因此对这些会话禁止查看。 */
+  watermarkBy?: string[];
+  /** 已开启端到端加密的成员 id：单聊需双方都在列表内；群聊由群主/管理员开启（非空即开启）。 */
+  e2eEnabledBy?: string[];
+  ai?: boolean;
   createdAt: string;
   e2e?: {
     createdBy: string;
     envelopes: Record<string, { iv: string; data: string }>;
+    deviceEnvelopes?: Record<string, Record<string, { iv: string; data: string; by?: string }>>;
     createdAt?: string;
+    v?: number;
   } | null;
 }
 
@@ -90,8 +103,17 @@ export interface Message {
   encrypted?: boolean;
   iv?: string | null;
   e2e?: 'direct' | 'group' | null;
+  keyEnvelopes?: Record<string, Record<string, { iv: string; data: string }>> | null;
   favoritedBy?: string[];
   favoriteAt?: Record<string, string>;
+  transcript?: string;
+  mentions?: string[];
+  mentionAll?: boolean;
+  /** 阅后即焚：仅接收方可查看一次，查看后服务端销毁正文。 */
+  burnAfterRead?: boolean;
+  burned?: boolean;
+  burnedAt?: string;
+  burnedBy?: string;
 }
 
 export interface Comment {
@@ -153,8 +175,16 @@ export interface DocumentItem {
   createdAt: string;
   content: string;
   steps: DocumentStep[];
-  attachments: string[];
+  attachments: DocumentAttachment[];
   signature?: string;
+}
+
+export interface DocumentAttachment {
+  name: string;
+  url?: string;
+  fileId?: string;
+  size?: number;
+  ext?: string;
 }
 
 export interface Announcement {
@@ -243,6 +273,10 @@ export interface Notification {
   read: boolean;
   createdAt: string;
   link: string;
+  senderId?: string;
+  senderName?: string;
+  senderTitle?: string;
+  deptName?: string;
 }
 
 export interface AuditLog {
@@ -293,8 +327,44 @@ export interface Bootstrap {
   notifications: Notification[];
   auditLogs: AuditLog[];
   publicKeys?: Record<string, JsonWebKey>;
+  deviceKeys?: Record<string, Record<string, JsonWebKey>>;
+  keyHistory?: Record<string, JsonWebKey[]>;
   friends?: User[];
   friendRequests?: FriendRequest[];
+  unreadNotifications?: number;
+}
+
+export interface HotItem {
+  id?: string;
+  enabled?: boolean;
+  title?: string;
+  text?: string;
+  content?: string;
+  desc?: string;
+  imageUrl?: string;
+  linkUrl?: string;
+  url?: string;
+  link?: string;
+  buttonText?: string;
+  force?: boolean;
+  dismissible?: boolean;
+  countdown?: number;
+  [key: string]: unknown;
+}
+
+export interface HotConfig {
+  enabled?: boolean;
+  version?: number;
+  updatedAt?: string | null;
+  splash?: HotItem | null;
+  popups?: HotItem[];
+  banners?: HotItem[];
+  festival?: HotItem | null;
+  chatBackground?: HotItem | null;
+  floating?: HotItem[];
+  entries?: HotItem[];
+  flags?: Record<string, unknown>;
+  texts?: Record<string, unknown>;
 }
 
 export interface SearchResult {

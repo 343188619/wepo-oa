@@ -197,7 +197,6 @@ import org.wepo2021.office.feature.contacts.ContactsScreen
 import org.wepo2021.office.feature.contacts.UserDetailScreen
 import org.wepo2021.office.feature.me.CropShape
 import org.wepo2021.office.feature.me.ImageCropDialog
-import org.wepo2021.office.feature.accel.ui.AccelScreen
 import org.wepo2021.office.feature.me.MeScreen
 import org.wepo2021.office.feature.me.MeStats
 import org.wepo2021.office.feature.me.PasswordScreen
@@ -583,14 +582,6 @@ private fun UpdateOverlay(
     val state = updateState.takeIf { it.versionCode == info.versionCode }
     val inProgress = state != null && state.status != UpdateDownloadStatus.Idle
     if (info.mustUpgrade || prompt || dismissedCode != info.versionCode || inProgress) {
-        // 检测全球加速 VPN 是否开启：开启时下载会走加速隧道，速度明显变慢，弹窗内提供一键关闭按钮
-        var vpnActive by remember { mutableStateOf(org.wepo2021.office.feature.accel.data.AccelVpn.isRunning) }
-        LaunchedEffect(info.versionCode) {
-            while (true) {
-                vpnActive = org.wepo2021.office.feature.accel.data.AccelVpn.isRunning
-                delay(600)
-            }
-        }
         UpdateDialog(
             info = info,
             state = state ?: org.wepo2021.office.core.repo.UpdateDownloadState(
@@ -601,24 +592,6 @@ private fun UpdateOverlay(
             onPause = { container.updateDownloader.pause() },
             onInstall = { container.updateDownloader.install(info) },
             onLater = onLater,
-            vpnActive = vpnActive,
-            onDisableVpn = {
-                runCatching { org.wepo2021.office.feature.accel.data.AccelVpn.stop() }
-                vpnActive = false
-                WeToast.success("已关闭 VPN，正在恢复高速下载")
-                val current = container.updateDownloader.state.value
-                val shouldResume = current.versionCode == info.versionCode &&
-                    (current.status == UpdateDownloadStatus.Downloading ||
-                        current.status == UpdateDownloadStatus.Paused ||
-                        current.status == UpdateDownloadStatus.Failed)
-                if (shouldResume) {
-                    scope.launch {
-                        container.updateDownloader.pause()
-                        delay(350)
-                        container.updateDownloader.start(info)
-                    }
-                }
-            },
         )
     }
 }
@@ -951,11 +924,6 @@ private fun Shell(
             if (names.any { it == key }) pair.substringAfter("=", "").takeIf { it.isNotBlank() } else null
         }
         return when {
-            // 桌面小组件 / 控制中心磁贴快捷入口：/accel 打开加速页，/accel-start 进入后自动走开启流程
-            path == "/accel" || path == "/accel-start" || path == "/acceleration" -> {
-                navController.weNavigate(AccelRoute(autoStart = path == "/accel-start"))
-                true
-            }
             path.startsWith("/chat/") -> {
                 val id = path.removePrefix("/chat/").substringBefore("/")
                 val messageId = queryParam("m", "messageId", "msg", "message")
@@ -1175,7 +1143,7 @@ private fun Shell(
         }
     }
 
-    // AI 助手在聊天会话中调用客户端动作（清理缓存 / 打电话 / 打开页面 / 全球加速）
+    // AI 助手在聊天会话中调用客户端动作（清理缓存 / 打电话 / 打开页面）
     fun performAssistantActions(actions: List<JsonObject>) {
         val isZh = strings === ZhStrings
         for (action in actions) {
@@ -1216,7 +1184,6 @@ private fun Shell(
                         )
                     }
                 }
-                "enable_accel" -> navController.weNavigate(AccelRoute(autoStart = true))
                 "open_page" -> {
                     when (action.str("page").orEmpty()) {
                         "attendance" -> navController.weNavigate(AttendanceRoute)
@@ -1227,7 +1194,6 @@ private fun Shell(
                         "meetings" -> navController.weNavigate(MeetingsRoute)
                         "calendar", "schedule" -> navController.weNavigate(ScheduleRoute)
                         "settings" -> navController.weNavigate(MeRoute)
-                        "accel" -> navController.weNavigate(AccelRoute())
                         "chat", "messages" -> navController.weNavigate(MessagesRoute)
                         "contacts" -> navController.weNavigate(ContactsRoute)
                         "workbench" -> navController.weNavigate(WorkbenchRoute)
@@ -1268,14 +1234,9 @@ private fun Shell(
         bootstrap.friendRequests.count { it.incoming && it.status == "pending" }
     }
     val unreadNotificationCount = remember(bootstrap.notifications) { bootstrap.notifications.count { !it.read } }
-    // 远控：全球加速入口默认关闭，只有管理员后台为该成员开启后才加载底部「加速」标签与入口。
-    val accelVisible = bootstrap.me?.accelEnabled == true
-    val tabCodes = remember(accelVisible) {
-        if (accelVisible) listOf(0, 1, 2, 3, 4) else listOf(0, 1, 2, 4)
-    }
+    val tabCodes = listOf(0, 1, 2, 4)
     val tabs = remember(
         strings,
-        accelVisible,
         bootstrap.unreadTotal,
         pendingFriendRequestCount,
         pendingApprovalCount,
@@ -1286,7 +1247,6 @@ private fun Shell(
             add(WeTabItem(strings.tabMessages, WeIcons.Chat, bootstrap.unreadTotal))
             add(WeTabItem(strings.tabContacts, WeIcons.People, pendingFriendRequestCount))
             add(WeTabItem(strings.tabWorkbench, WeIcons.Grid, pendingApprovalCount + openTodoCount + unreadAnnouncementCount))
-            if (accelVisible) add(WeTabItem(if (strings === ZhStrings) "加速" else "Accel", WeIcons.Globe))
             add(WeTabItem(strings.tabMe, WeIcons.Person))
         }
     }
@@ -1305,7 +1265,6 @@ private fun Shell(
             current?.hasRoute(DriveRoute::class) == true ||
             current?.hasRoute(MeetingsRoute::class) == true ||
             current?.hasRoute(MeetingDetailRoute::class) == true -> 2
-        current?.hasRoute(AccelRoute::class) == true -> if (accelVisible) 3 else 0
         current?.hasRoute(MeRoute::class) == true ||
             current?.hasRoute(AboutRoute::class) == true ||
             current?.hasRoute(SearchRoute::class) == true ||
@@ -1316,24 +1275,12 @@ private fun Shell(
     }
     val selectedTab = tabCodes.indexOf(selectedTabCode).coerceAtLeast(0)
 
-    // 入口被管理员关闭时，若当前停留在加速页则立即停止隧道并返回消息页。
-    LaunchedEffect(accelVisible, current) {
-        if (!accelVisible && current?.hasRoute(AccelRoute::class) == true) {
-            runCatching { org.wepo2021.office.feature.accel.data.AccelVpn.stop() }
-            navController.weNavigate(MessagesRoute) {
-                popUpTo(navController.graph.startDestinationId) { saveState = true }
-                launchSingleTop = true
-            }
-        }
-    }
-
     fun goTab(index: Int) {
         val code = tabCodes.getOrNull(index) ?: 0
         val route: Any = when (code) {
             0 -> MessagesRoute
             1 -> ContactsRoute
             2 -> WorkbenchRoute
-            3 -> AccelRoute()
             else -> MeRoute
         }
         navController.weNavigate(route) {
@@ -1348,7 +1295,6 @@ private fun Shell(
         dest.hasRoute(MessagesRoute::class) ||
             dest.hasRoute(ContactsRoute::class) ||
             dest.hasRoute(WorkbenchRoute::class) ||
-            dest.hasRoute(AccelRoute::class) ||
             dest.hasRoute(MeRoute::class)
     } ?: true
     // 最底页固定为「消息（聊天列表）」页：
@@ -3966,11 +3912,6 @@ private fun NavHostContent(
                     }
                 },
             )
-        }
-
-        composable<AccelRoute> { entry ->
-            val route = entry.toRoute<AccelRoute>()
-            AccelScreen(container = container, me = me, autoStart = route.autoStart)
         }
 
         composable<MeRoute> {

@@ -24,7 +24,9 @@ export class CosStorage {
   }
 
   keyFor(storedName, ownerId = 'shared') {
-    const safeName = String(storedName || '').replace(/[^a-zA-Z0-9._-]/g, '_');
+    let safeName = String(storedName || '').replace(/[^a-zA-Z0-9._-]/g, '_');
+    // 腾讯云 COS 默认域名禁止分发 .apk / .ipa，改用 .bin 存储扩展名（下载时仍以原文件名返回）。
+    if (/\.(apk|ipa)$/i.test(safeName)) safeName = safeName.replace(/\.(apk|ipa)$/i, '.bin');
     const safeOwner = String(ownerId || 'shared').replace(/[^a-zA-Z0-9_-]/g, '_');
     return `${this.prefix}/users/${safeOwner}/${safeName}`;
   }
@@ -92,6 +94,20 @@ export class CosStorage {
       timeout: 300000
     });
     return key;
+  }
+
+  /** 服务端内部复制对象并替换元数据（用于把被 COS 默认域名限制的 APK/IPA 迁移到安全扩展名与安全 Content-Type）。 */
+  async copyObject(fromKey, toKey, contentType = 'application/octet-stream') {
+    const encodedSource = '/' + String(fromKey).split('/').map((part) => encodeURIComponent(part)).join('/');
+    await this.request('PUT', toKey, {
+      headers: {
+        'x-cos-copy-source': `${this.host}${encodedSource}`,
+        'x-cos-metadata-directive': 'Replaced',
+        'content-type': contentType
+      },
+      timeout: 300000
+    });
+    return toKey;
   }
 
   async delete(key) {

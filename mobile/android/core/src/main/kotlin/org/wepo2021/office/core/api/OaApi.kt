@@ -586,10 +586,6 @@ class OaApi(private val http: WeHttp) {
 
     suspend fun unblockUser(userId: String): JsonElement = http.oa("DELETE", "/api/blocks/$userId")
 
-    // ---- 全球加速 ----
-
-    suspend fun accelSession(): JsonElement = http.oa("POST", "/api/accel/session")
-
     // ---- 管理后台（管理员 / 高管） ----
 
     suspend fun adminStats(): JsonElement = http.oa("GET", "/api/admin/stats")

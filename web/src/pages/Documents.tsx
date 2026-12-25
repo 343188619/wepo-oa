@@ -1,11 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Archive, Check, FilePlus2, PenLine, Printer, Search, Stamp, X } from 'lucide-react';
+import { Archive, Check, Download, FilePlus2, Paperclip, PenLine, Printer, RotateCcw, Search, Stamp, X } from 'lucide-react';
 import { useApp } from '../store';
-import { api } from '../api';
-import type { DocumentItem } from '../types';
+import { api, withFileToken } from '../api';
+import { uploadFile } from '../upload';
+import ViewTracker from '../components/ViewTracker';
+import type { DocumentAttachment, DocumentItem } from '../types';
 import { Avatar, Btn, Empty, Field, Input, Modal, PageHead, Select, Tag, Textarea } from '../components/UI';
-import { formatDateTime, relativeTime } from '../utils';
+import { formatDateTime, formatSize, relativeTime } from '../utils';
+
+const normalizeAttachments = (list: unknown): DocumentAttachment[] => {
+  if (!Array.isArray(list)) return [];
+  return list.map((item) => {
+    if (typeof item === 'string') return { name: item };
+    const record = item as Record<string, unknown>;
+    return {
+      name: String(record.name || '附件'),
+      url: record.url ? String(record.url) : undefined,
+      fileId: record.fileId ? String(record.fileId) : undefined,
+      size: Number(record.size) || undefined,
+      ext: record.ext ? String(record.ext) : undefined
+    };
+  });
+};
 
 const STATUS_TONE: Record<string, 'acid' | 'ok' | 'danger' | 'neutral'> = {
   拟稿: 'neutral',
@@ -31,7 +48,71 @@ export default function Documents() {
   const [signatureOpen, setSignatureOpen] = useState(false);
   const [hasInk, setHasInk] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const attachmentRef = useRef<HTMLInputElement>(null);
   const [form, setForm] = useState({ title: '', type: '发文', secrecy: '内部', content: '' });
+  const [formAttachments, setFormAttachments] = useState<DocumentAttachment[]>([]);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [resubmitOpen, setResubmitOpen] = useState(false);
+  const [resubmitBusy, setResubmitBusy] = useState(false);
+  const [resubmitForm, setResubmitForm] = useState({ title: '', content: '', attachments: [] as DocumentAttachment[] });
+  const resubmitAttachmentRef = useRef<HTMLInputElement>(null);
+
+  const uploadAttachments = async (files: FileList | File[], target: 'create' | 'resubmit') => {
+    if (uploadingAttachment) return;
+    setUploadingAttachment(true);
+    try {
+      const uploaded: DocumentAttachment[] = [];
+      for (const file of Array.from(files)) {
+        const item = await uploadFile(file, { source: 'drive', visibility: 'private' });
+        uploaded.push({
+          name: item.name || file.name,
+          fileId: item.id,
+          url: `/api/files/${item.id}`,
+          size: item.size || file.size,
+          ext: item.ext || file.name.split('.').pop()
+        });
+      }
+      if (target === 'create') setFormAttachments((prev) => [...prev, ...uploaded]);
+      else setResubmitForm((prev) => ({ ...prev, attachments: [...prev.attachments, ...uploaded] }));
+      toast('附件已上传', `${uploaded.length} 个文件`, 'success');
+    } catch (error: any) {
+      toast('附件上传失败', error.message, 'danger');
+    } finally {
+      setUploadingAttachment(false);
+    }
+  };
+
+  const openResubmit = (doc: DocumentItem) => {
+    setResubmitForm({
+      title: doc.title,
+      content: doc.content || '',
+      attachments: normalizeAttachments(doc.attachments)
+    });
+    setResubmitOpen(true);
+  };
+
+  const resubmitDoc = async () => {
+    if (!selected || resubmitBusy) return;
+    if (!resubmitForm.title.trim()) {
+      toast('请填写公文标题', undefined, 'danger');
+      return;
+    }
+    setResubmitBusy(true);
+    try {
+      await api.post(`/api/documents/${selected.id}/resubmit`, {
+        title: resubmitForm.title.trim(),
+        content: resubmitForm.content,
+        attachments: resubmitForm.attachments
+      });
+      setResubmitOpen(false);
+      await refresh();
+      toast('公文已重新提交', '流程已重新开始', 'success');
+    } catch (error: any) {
+      toast('重新提交失败', error.message, 'danger');
+    } finally {
+      setResubmitBusy(false);
+    }
+  };
 
   if (!data || !me) return null;
 
@@ -70,9 +151,10 @@ export default function Documents() {
       return;
     }
     try {
-      const result = await api.post<{ document: DocumentItem }>('/api/documents', form);
+      const result = await api.post<{ document: DocumentItem }>('/api/documents', { ...form, attachments: formAttachments });
       setCreateOpen(false);
       setForm({ title: '', type: '发文', secrecy: '内部', content: '' });
+      setFormAttachments([]);
       await refresh();
       navigate(`/documents/${result.document.id}`);
       toast('公文已创建', '已进入拟稿节点', 'success');
@@ -141,6 +223,7 @@ export default function Documents() {
 
   return (
     <div className="page">
+      <ViewTracker type="document" id={selected?.id} />
       <PageHead
         index="07 / DOCUMENT"
         title="公文流转"
@@ -207,7 +290,7 @@ export default function Documents() {
               <div className="doc-toolbar">
                 <div>
                   <span className="eyebrow">OFFICIAL DOCUMENT</span>
-                  <h2 style={{ fontSize: 20, fontWeight: 900, marginTop: 4 }}>{selected.docNo}</h2>
+                  <h2 style={{ fontSize: 22, fontWeight: 900, marginTop: 4 }}>{selected.docNo}</h2>
                 </div>
                 <div className="row" style={{ gap: 6 }}>
                   <Tag tone={STATUS_TONE[selected.status] || 'neutral'}>{selected.status}</Tag>
@@ -248,15 +331,48 @@ export default function Documents() {
                     <div className="profile-row"><span>附件</span><strong>{selected.attachments.length} 个</strong></div>
                     <div className="profile-row"><span>当前节点</span><strong>{currentStep?.name || '已办结'}</strong></div>
                   </div>
-                  {selected.attachments.map((name) => (
-                    <div key={name} className="msg-file" style={{ marginTop: 8 }}>
-                      <span className="file-badge">PDF</span>
-                      <div>
-                        <strong>{name}</strong>
-                        <span>版式文件 · 归档附件</span>
+                  {normalizeAttachments(selected.attachments).map((attachment, index) => {
+                    const href = attachment.url
+                      ? withFileToken(attachment.url)
+                      : attachment.fileId
+                        ? withFileToken(`/api/files/${attachment.fileId}`)
+                        : '';
+                    const content = (
+                      <>
+                        <span className="file-badge">{(attachment.ext || 'FILE').toUpperCase().slice(0, 4)}</span>
+                        <div>
+                          <strong>{attachment.name}</strong>
+                          <span>{attachment.size ? formatSize(attachment.size) : '归档附件'}{href ? ' · 点击下载' : ''}</span>
+                        </div>
+                        {href ? <Download size={14} style={{ marginLeft: 'auto' }} /> : null}
+                      </>
+                    );
+                    return href ? (
+                      <a
+                        key={`${attachment.name}-${index}`}
+                        className="msg-file"
+                        style={{ marginTop: 8 }}
+                        href={href}
+                        target="_blank"
+                        rel="noreferrer"
+                        download={attachment.name}
+                      >
+                        {content}
+                      </a>
+                    ) : (
+                      <div key={`${attachment.name}-${index}`} className="msg-file" style={{ marginTop: 8 }}>
+                        {content}
                       </div>
+                    );
+                  })}
+
+                  {selected.status === '已退回' && (selected.authorId === me.id || me.role === 'admin') ? (
+                    <div className="detail-actions" style={{ marginBottom: 8 }}>
+                      <Btn variant="primary" size="sm" icon={<RotateCcw size={13} />} onClick={() => openResubmit(selected)}>
+                        编辑并重新提交
+                      </Btn>
                     </div>
-                  ))}
+                  ) : null}
 
                   {canAct ? (
                     <div style={{ marginTop: 16 }}>
@@ -293,7 +409,7 @@ export default function Documents() {
                     </div>
                   ) : (
                     <div className="detail-actions">
-                      <span className="mono" style={{ fontSize: 9, color: 'var(--muted)' }}>
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>
                         {selected.status === '已归档' ? '该公文已归档，可在档案库中检索。' : `当前节点：${currentStep?.name} · ${data.users.find((u) => u.id === currentStep?.userId)?.name}`}
                       </span>
                     </div>
@@ -364,7 +480,7 @@ export default function Documents() {
         }
       >
         <canvas ref={canvasRef} width={1040} height={400} className="signature-canvas" />
-        <p className="mono" style={{ fontSize: 8, color: 'var(--faint)' }}>
+        <p className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>
           签名数据仅保存在公文记录中，用于内部签批留痕。
         </p>
       </Modal>
@@ -404,9 +520,100 @@ export default function Documents() {
         <Field label="正文">
           <Textarea rows={6} value={form.content} onChange={(event) => setForm((prev) => ({ ...prev, content: event.target.value }))} placeholder="填写公文正文…" />
         </Field>
+        <Field label="附件" hint={`${formAttachments.length} 个`}>
+          <div className="doc-attachment-box">
+            {formAttachments.map((attachment, index) => (
+              <div key={`${attachment.name}-${index}`} className="doc-attachment-row">
+                <Paperclip size={12} />
+                <span className="grow">{attachment.name}</span>
+                {attachment.size ? <em>{formatSize(attachment.size)}</em> : null}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="移除附件"
+                  onClick={() => setFormAttachments((prev) => prev.filter((_, i) => i !== index))}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
+            <Btn size="sm" variant="quiet" icon={<Paperclip size={12} />} disabled={uploadingAttachment} onClick={() => attachmentRef.current?.click()}>
+              {uploadingAttachment ? '上传中…' : '添加附件'}
+            </Btn>
+            <input
+              ref={attachmentRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(event) => {
+                if (event.target.files?.length) void uploadAttachments(event.target.files, 'create');
+                event.target.value = '';
+              }}
+            />
+          </div>
+        </Field>
         <div className="info-block">
           <span className="eyebrow">FORMAT</span>
           <p>创建后自动生成唯一文号与流转记录；签发节点需要手写签名，退回后可修改并重新提交。</p>
+        </div>
+      </Modal>
+
+      <Modal
+        open={resubmitOpen}
+        onClose={() => { if (!resubmitBusy) setResubmitOpen(false); }}
+        title="编辑并重新提交公文"
+        subtitle={selected ? `文号 ${selected.docNo} · 退回后重新流转` : ''}
+        width={620}
+        footer={
+          <>
+            <Btn variant="quiet" disabled={resubmitBusy} onClick={() => setResubmitOpen(false)}>取消</Btn>
+            <Btn variant="primary" disabled={resubmitBusy} onClick={() => void resubmitDoc()}>
+              {resubmitBusy ? '提交中…' : '重新提交'}
+            </Btn>
+          </>
+        }
+      >
+        <Field label="公文标题" required>
+          <Input value={resubmitForm.title} onChange={(event) => setResubmitForm((prev) => ({ ...prev, title: event.target.value }))} />
+        </Field>
+        <Field label="正文">
+          <Textarea rows={8} value={resubmitForm.content} onChange={(event) => setResubmitForm((prev) => ({ ...prev, content: event.target.value }))} placeholder="修改公文正文…" />
+        </Field>
+        <Field label="附件" hint={`${resubmitForm.attachments.length} 个`}>
+          <div className="doc-attachment-box">
+            {resubmitForm.attachments.map((attachment, index) => (
+              <div key={`${attachment.name}-${index}`} className="doc-attachment-row">
+                <Paperclip size={12} />
+                <span className="grow">{attachment.name}</span>
+                {attachment.size ? <em>{formatSize(attachment.size)}</em> : null}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="移除附件"
+                  onClick={() => setResubmitForm((prev) => ({ ...prev, attachments: prev.attachments.filter((_, i) => i !== index) }))}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
+            <Btn size="sm" variant="quiet" icon={<Paperclip size={12} />} disabled={uploadingAttachment} onClick={() => resubmitAttachmentRef.current?.click()}>
+              {uploadingAttachment ? '上传中…' : '添加附件'}
+            </Btn>
+            <input
+              ref={resubmitAttachmentRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(event) => {
+                if (event.target.files?.length) void uploadAttachments(event.target.files, 'resubmit');
+                event.target.value = '';
+              }}
+            />
+          </div>
+        </Field>
+        <div className="info-block">
+          <span className="eyebrow">RESUBMIT</span>
+          <p>重新提交后流程将从拟稿节点重新开始，历史审批意见会保留在流转记录中。</p>
         </div>
       </Modal>
     </div>

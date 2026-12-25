@@ -78,7 +78,6 @@
 | --- | --- |
 | `SMS_API_ID` / `SMS_API_KEY` | 短信验证码服务 |
 | `COS_REGION` / `COS_BUCKET` / `COS_SECRET_ID` / `COS_SECRET_KEY` / `COS_PREFIX` | 腾讯云 COS 对象存储 |
-| `ACCEL_BASE` / `ACCEL_SSO_SECRET` / `ACCEL_ADMIN_PASSWORD` | 全球加速账号互通 |
 | `WEPO_TTS_API_KEY` / `VIDEO_API_ID` / `VIDEO_API_KEY` | 语音转写与视频服务 |
 
 不配置这些变量时，相关入口会返回明确的「未配置」错误，不影响其他模块。

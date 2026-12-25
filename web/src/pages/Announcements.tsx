@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, BellRing, CheckCheck, Megaphone, Plus, Search } from 'lucide-react';
+import { ArrowLeft, BellRing, CheckCheck, Megaphone, Pencil, Plus, Search } from 'lucide-react';
 import { useApp } from '../store';
 import { api } from '../api';
 import { Avatar, Btn, Empty, Field, Input, Modal, PageHead, Select, Tag, Textarea } from '../components/UI';
@@ -14,11 +14,15 @@ export default function Announcements() {
   const [createOpen, setCreateOpen] = useState(false);
   const [favorited, setFavorited] = useState(false);
   const [form, setForm] = useState({ title: '', content: '', scope: '全员', category: '公司通知', pinned: false, showOnEntry: true, showOnce: true });
+  const [editOpen, setEditOpen] = useState(false);
+  const [editForm, setEditForm] = useState({ title: '', content: '', scope: '全员', category: '公司通知', pinned: false, showOnEntry: true, showOnce: true });
+  const [editBusy, setEditBusy] = useState(false);
 
   const detail = data?.announcements.find((item) => item.id === id);
 
   useEffect(() => {
     if (!detail || !me) return;
+    api.post('/api/content-view', { type: 'announcement', id: detail.id }).catch(() => undefined);
     if (!detail.readBy.includes(me.id)) {
       api.post(`/api/announcements/${detail.id}/read`).then(() => refresh()).catch(() => undefined);
     }
@@ -125,6 +129,39 @@ export default function Announcements() {
     });
   };
 
+  const openEdit = () => {
+    if (!detail) return;
+    setEditForm({
+      title: detail.title,
+      content: detail.content,
+      scope: detail.scope,
+      category: detail.category,
+      pinned: detail.pinned,
+      showOnEntry: detail.showOnEntry !== false,
+      showOnce: detail.showOnce !== false
+    });
+    setEditOpen(true);
+  };
+
+  const saveEdit = async () => {
+    if (!detail || editBusy) return;
+    if (!editForm.title.trim()) {
+      toast('请填写公告标题', undefined, 'danger');
+      return;
+    }
+    setEditBusy(true);
+    try {
+      await api.patch(`/api/announcements/${detail.id}`, editForm);
+      setEditOpen(false);
+      await refresh();
+      toast('公告已更新', undefined, 'success');
+    } catch (error: any) {
+      toast('保存失败', error.message, 'danger');
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
   const ding = async () => {
     if (!detail) return;
     try {
@@ -156,8 +193,8 @@ export default function Announcements() {
             <div className="row" style={{ gap: 10 }}>
               <Avatar name={author?.name || '未知'} id={detail.authorId} size={32} />
               <div>
-                <strong style={{ fontSize: 12 }}>{author?.name}</strong>
-                <div className="mono" style={{ fontSize: 8, color: 'var(--muted)' }}>
+                <strong style={{ fontSize: 14 }}>{author?.name}</strong>
+                <div className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>
                   {formatDateTime(detail.createdAt)} · 已读 {read}/{total}
                 </div>
               </div>
@@ -170,21 +207,92 @@ export default function Announcements() {
                 {favorited ? '取消收藏' : '收藏'}
               </Btn>
               {me && (detail.authorId === me.id || ['admin', 'exec'].includes(me.role)) ? (
-                <Btn size="sm" variant="quiet" onClick={remove}>删除公告</Btn>
+                <>
+                  <Btn size="sm" variant="quiet" icon={<Pencil size={12} />} onClick={openEdit}>编辑公告</Btn>
+                  <Btn size="sm" variant="quiet" onClick={remove}>删除公告</Btn>
+                </>
               ) : null}
             </div>
           </article>
+
+          <Modal
+            open={editOpen}
+            onClose={() => { if (!editBusy) setEditOpen(false); }}
+            title="编辑公告"
+            subtitle="修改后将更新公告内容与展示设置"
+            width={580}
+            footer={
+              <>
+                <Btn variant="quiet" disabled={editBusy} onClick={() => setEditOpen(false)}>取消</Btn>
+                <Btn variant="primary" disabled={editBusy} onClick={() => void saveEdit()}>
+                  {editBusy ? '保存中…' : '保存修改'}
+                </Btn>
+              </>
+            }
+          >
+            <Field label="公告标题" required>
+              <Input value={editForm.title} onChange={(event) => setEditForm((prev) => ({ ...prev, title: event.target.value }))} />
+            </Field>
+            <div className="profile-edit">
+              <Field label="发布范围">
+                <Select value={editForm.scope} onChange={(event) => setEditForm((prev) => ({ ...prev, scope: event.target.value }))}>
+                  <option>全员</option>
+                  {data.departments.map((dept) => <option key={dept.id}>{dept.name}</option>)}
+                </Select>
+              </Field>
+              <Field label="分类">
+                <Select value={editForm.category} onChange={(event) => setEditForm((prev) => ({ ...prev, category: event.target.value }))}>
+                  <option>公司通知</option>
+                  <option>制度发布</option>
+                  <option>产品动态</option>
+                  <option>行政通知</option>
+                  <option>全球网络</option>
+                </Select>
+              </Field>
+            </div>
+            <Field label="正文" required>
+              <Textarea rows={8} value={editForm.content} onChange={(event) => setEditForm((prev) => ({ ...prev, content: event.target.value }))} />
+            </Field>
+            <div className="toggle-row" style={{ borderBottom: 0 }}>
+              <div className="toggle-copy">
+                <strong>置顶公告</strong>
+                <span>置顶后显示在公告列表与工作台顶部</span>
+              </div>
+              <button
+                type="button"
+                className={`switch${editForm.pinned ? ' on' : ''}`}
+                onClick={() => setEditForm((prev) => ({ ...prev, pinned: !prev.pinned }))}
+                aria-label="置顶公告"
+              >
+                <i />
+              </button>
+            </div>
+            <div className="toggle-row" style={{ borderBottom: 0 }}>
+              <div className="toggle-copy">
+                <strong>进入时弹出</strong>
+                <span>成员进入 App 或网页时自动展示公告内容</span>
+              </div>
+              <button
+                type="button"
+                className={`switch${editForm.showOnEntry ? ' on' : ''}`}
+                onClick={() => setEditForm((prev) => ({ ...prev, showOnEntry: !prev.showOnEntry }))}
+                aria-label="进入时弹出"
+              >
+                <i />
+              </button>
+            </div>
+          </Modal>
 
           <aside className="announce-side">
             <div className="card">
               <span className="eyebrow">READ STATS</span>
               <div style={{ display: 'grid', gap: 4, marginTop: 10 }}>
                 <div className="between">
-                  <span style={{ fontSize: 11 }}>已读</span>
-                  <strong style={{ fontSize: 24, fontWeight: 900 }}>{read}</strong>
+                  <span style={{ fontSize: 13 }}>已读</span>
+                  <strong style={{ fontSize: 26, fontWeight: 900 }}>{read}</strong>
                 </div>
                 <div className="read-progress"><i style={{ width: `${Math.min(100, (read / total) * 100)}%` }} /></div>
-                <span className="mono" style={{ fontSize: 8, color: 'var(--muted)' }}>
+                <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>
                   覆盖率 {Math.round((read / total) * 100)}% · 共 {total} 人
                 </span>
               </div>
@@ -230,7 +338,7 @@ export default function Announcements() {
           <Search size={13} />
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索公告标题或内容" />
         </div>
-        <span className="mono" style={{ fontSize: 9, color: 'var(--faint)' }}>{list.length} 条公告</span>
+        <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>{list.length} 条公告</span>
       </div>
 
       {list.length === 0 ? <Empty title="没有找到公告" desc="试试其他关键词" /> : null}

@@ -15,12 +15,15 @@ export default function CalendarPage() {
   const [editingEvent, setEditingEvent] = useState<EventItem | null>(null);
   const [eventBusy, setEventBusy] = useState(false);
   const [todoDraft, setTodoDraft] = useState('');
+  const [todoPriority, setTodoPriority] = useState<'high' | 'medium' | 'low'>('medium');
+  const [todoDue, setTodoDue] = useState(() => toLocalInput(new Date(Date.now() + 24 * 3600_000)).slice(0, 10));
   const [mobileTab, setMobileTab] = useState<'calendar' | 'agenda'>('calendar');
   const [form, setForm] = useState({
     title: '',
     start: toLocalInput(new Date(Date.now() + 3600_000)),
     duration: '60',
-    location: ''
+    location: '',
+    attendees: [] as string[]
   });
 
   if (!data || !me) return null;
@@ -63,7 +66,7 @@ export default function CalendarPage() {
 
   const openCreateEvent = () => {
     setEditingEvent(null);
-    setForm({ title: '', start: toLocalInput(new Date(Date.now() + 3600_000)), duration: '60', location: '' });
+    setForm({ title: '', start: toLocalInput(new Date(Date.now() + 3600_000)), duration: '60', location: '', attendees: [me.id] });
     setEventOpen(true);
   };
 
@@ -71,7 +74,13 @@ export default function CalendarPage() {
     const start = new Date(event.start);
     const duration = Math.max(15, Math.round((new Date(event.end).getTime() - start.getTime()) / 60000));
     setEditingEvent(event);
-    setForm({ title: event.title, start: toLocalInput(start), duration: String(duration), location: event.location || '' });
+    setForm({
+      title: event.title,
+      start: toLocalInput(start),
+      duration: String(duration),
+      location: event.location || '',
+      attendees: event.attendees?.length ? [...event.attendees] : [me.id]
+    });
     setEventOpen(true);
   };
 
@@ -89,13 +98,13 @@ export default function CalendarPage() {
         start: start.toISOString(),
         end: end.toISOString(),
         location: form.location,
-        attendees: editingEvent?.attendees || [me.id]
+        attendees: form.attendees.length ? form.attendees : [me.id]
       };
       if (editingEvent) await api.patch(`/api/events/${editingEvent.id}`, payload);
       else await api.post('/api/events', payload);
       setEventOpen(false);
       setEditingEvent(null);
-      setForm({ title: '', start: toLocalInput(new Date(Date.now() + 3600_000)), duration: '60', location: '' });
+      setForm({ title: '', start: toLocalInput(new Date(Date.now() + 3600_000)), duration: '60', location: '', attendees: [] });
       await refresh();
       setSelected(dateKey(start));
       toast(editingEvent ? '日程已更新' : '日程已创建', form.title, 'success');
@@ -128,13 +137,35 @@ export default function CalendarPage() {
   const addTodo = async () => {
     if (!todoDraft.trim()) return;
     try {
-      await api.post('/api/todos', { title: todoDraft.trim(), due: new Date().toISOString(), priority: 'medium', related: '日程' });
+      const due = todoDue ? new Date(`${todoDue}T18:00:00`).toISOString() : new Date().toISOString();
+      await api.post('/api/todos', {
+        title: todoDraft.trim(),
+        due,
+        priority: todoPriority,
+        related: '日程'
+      });
       setTodoDraft('');
+      setTodoPriority('medium');
       await refresh();
+      toast('待办已添加', undefined, 'success');
     } catch (error: any) {
       toast('添加失败', error.message, 'danger');
     }
   };
+
+  const updateTodoPriority = async (id: string, priority: string) => {
+    try {
+      await api.patch(`/api/todos/${id}`, { priority });
+      await refresh();
+    } catch (error: any) {
+      toast('更新优先级失败', error.message, 'danger');
+    }
+  };
+
+  const priorityLabel = (priority: string) =>
+    priority === 'high' ? '高' : priority === 'low' ? '低' : '中';
+  const priorityTone = (priority: string) =>
+    priority === 'high' ? 'danger' : priority === 'low' ? 'neutral' : 'acid';
 
   const toggleTodo = async (id: string, done: boolean) => {
     try {
@@ -183,7 +214,7 @@ export default function CalendarPage() {
             placeholder="搜索日程标题、地点或待办"
           />
         </div>
-        <span className="mono" style={{ fontSize: 8, color: 'var(--faint)' }}>
+        <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>
           {eventQuery ? `${matchedEvents.length + matchedTodos.length} RESULTS` : `${data.events.length} EVENTS`}
         </span>
       </div>
@@ -191,7 +222,7 @@ export default function CalendarPage() {
       {keyword ? (
         <div className="card" style={{ marginBottom: 14, display: 'grid', gap: 2 }}>
           {matchedEvents.length === 0 && matchedTodos.length === 0 ? (
-            <span className="muted" style={{ fontSize: 11 }}>没有匹配的日程或待办</span>
+            <span className="muted" style={{ fontSize: 13 }}>没有匹配的日程或待办</span>
           ) : null}
           {matchedEvents.map((event) => (
             <button
@@ -240,7 +271,7 @@ export default function CalendarPage() {
           <div className="month-head">
             <div className="row" style={{ gap: 10 }}>
               <strong>{year}.{String(monthIndex + 1).padStart(2, '0')}</strong>
-              <span className="mono" style={{ fontSize: 8, color: 'var(--faint)' }}>CALENDAR</span>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>CALENDAR</span>
             </div>
             <div className="row" style={{ gap: 2 }}>
               <Btn size="sm" variant="quiet" onClick={() => setMonth(new Date(year, monthIndex - 1, 1))}>←</Btn>
@@ -272,7 +303,7 @@ export default function CalendarPage() {
                       {formatTime(event.start)} {event.title}
                     </button>
                   ))}
-                  {dayEvents.length > 3 ? <span className="mono" style={{ fontSize: 8, color: 'var(--faint)' }}>+{dayEvents.length - 3}</span> : null}
+                  {dayEvents.length > 3 ? <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>+{dayEvents.length - 3}</span> : null}
                 </div>
               );
             })}
@@ -284,7 +315,7 @@ export default function CalendarPage() {
             <div className="between">
               <div>
                 <span className="eyebrow">AGENDA</span>
-                <strong style={{ display: 'block', fontSize: 15, marginTop: 2 }}>
+                <strong style={{ display: 'block', fontSize: 17, marginTop: 2 }}>
                   {new Date(selected).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })}
                 </strong>
               </div>
@@ -319,19 +350,46 @@ export default function CalendarPage() {
 
           <div className="card">
             <SectionLabel index="B">待办清单</SectionLabel>
-            <div className="comment-form" style={{ marginTop: 0, marginBottom: 8 }}>
+            <div className="comment-form" style={{ marginTop: 0, marginBottom: 8, flexWrap: 'wrap' }}>
               <input
                 value={todoDraft}
                 onChange={(event) => setTodoDraft(event.target.value)}
                 onKeyDown={(event) => event.key === 'Enter' && addTodo()}
                 placeholder="添加一项待办…"
+                style={{ flex: '1 1 150px' }}
+              />
+              <select
+                className="role-select"
+                value={todoPriority}
+                onChange={(event) => setTodoPriority(event.target.value as 'high' | 'medium' | 'low')}
+                title="待办优先级"
+              >
+                <option value="high">高优先级</option>
+                <option value="medium">中优先级</option>
+                <option value="low">低优先级</option>
+              </select>
+              <input
+                type="date"
+                className="role-select"
+                value={todoDue}
+                onChange={(event) => setTodoDue(event.target.value)}
+                title="截止日期"
+                style={{ width: 128 }}
               />
               <Btn size="sm" icon={<Plus size={12} />} onClick={addTodo}>添加</Btn>
             </div>
             {openTodos.length === 0 ? (
-              <p className="muted" style={{ fontSize: 11 }}>今天的待办都完成了。</p>
+              <p className="muted" style={{ fontSize: 13 }}>今天的待办都完成了。</p>
             ) : (
-              openTodos.map((todo) => (
+              openTodos
+                .slice()
+                .sort((a, b) => {
+                  const order: Record<string, number> = { high: 0, medium: 1, low: 2 };
+                  const diff = (order[a.priority] ?? 1) - (order[b.priority] ?? 1);
+                  if (diff !== 0) return diff;
+                  return new Date(a.due).getTime() - new Date(b.due).getTime();
+                })
+                .map((todo) => (
                 <div key={todo.id} className="todo-item">
                   <button className="todo-check" onClick={() => toggleTodo(todo.id, true)} aria-label="完成">
                     <Check size={9} />
@@ -341,6 +399,18 @@ export default function CalendarPage() {
                     <span><Clock3 size={8} /> {new Date(todo.due).toLocaleDateString('zh-CN')} · {todo.related}</span>
                   </div>
                   {todo.priority === 'high' ? <Tag tone="danger">紧急</Tag> : null}
+                  {todo.priority === 'low' ? <Tag>低</Tag> : null}
+                  <select
+                    className="role-select"
+                    style={{ width: 66 }}
+                    value={todo.priority || 'medium'}
+                    title="调整优先级"
+                    onChange={(event) => void updateTodoPriority(todo.id, event.target.value)}
+                  >
+                    <option value="high">高</option>
+                    <option value="medium">中</option>
+                    <option value="low">低</option>
+                  </select>
                   <button className="icon-btn" aria-label="删除待办" onClick={() => removeTodo(todo)}>
                     <Trash2 size={12} />
                   </button>
@@ -399,10 +469,35 @@ export default function CalendarPage() {
         <Field label="地点">
           <Input value={form.location} onChange={(event) => setForm((prev) => ({ ...prev, location: event.target.value }))} placeholder="会议室 A / 线上" />
         </Field>
-        <div className="info-block">
-          <span className="eyebrow">ATTENDEES</span>
-          <p><Users size={10} /> 当前默认邀请自己，创建后可在会议模块添加参会人。</p>
-        </div>
+        <Field label="参会人" hint={`已选 ${form.attendees.length} 人`}>
+          <div className="attendee-picker">
+            {data.users
+              .filter((user) => user.role !== 'bot')
+              .map((user) => {
+                const checked = form.attendees.includes(user.id);
+                return (
+                  <button
+                    key={user.id}
+                    type="button"
+                    className={`attendee-chip${checked ? ' checked' : ''}`}
+                    onClick={() => setForm((prev) => ({
+                      ...prev,
+                      attendees: prev.attendees.includes(user.id)
+                        ? prev.attendees.filter((id) => id !== user.id)
+                        : [...prev.attendees, user.id]
+                    }))}
+                  >
+                    <span className="attendee-chip-box">{checked ? <Check size={9} /> : null}</span>
+                    <span>{user.name}</span>
+                    <em>{user.title}</em>
+                  </button>
+                );
+              })}
+          </div>
+        </Field>
+        <p className="muted" style={{ fontSize: 12, lineHeight: 1.7 }}>
+          <Users size={10} /> 可多选参会人；保存后会同步到所有参与人的日历，被邀请成员可在日程中看到该安排。
+        </p>
       </Modal>
     </div>
   );

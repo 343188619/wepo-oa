@@ -33,7 +33,7 @@ private fun guardStateOf(nav: NavHostController): NavGuardState =
     navGuardStates.getOrPut(nav) { NavGuardState() }
 
 private fun isTabRootRoute(route: Any): Boolean = when (route) {
-    is MessagesRoute, is ContactsRoute, is WorkbenchRoute, is AccelRoute, is MeRoute -> true
+    is MessagesRoute, is ContactsRoute, is WorkbenchRoute, is MeRoute -> true
     else -> false
 }
 

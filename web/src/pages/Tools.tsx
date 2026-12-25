@@ -430,7 +430,7 @@ export default function Tools() {
 
   const upload = (file: File) => {
     if (file.size > MAX_UPLOAD_SIZE) {
-      toast('文件过大', '单个文件不能超过 15 GiB；实际还受服务器磁盘和网关限制', 'danger');
+      toast('文件过大', '文件大小超出可上传范围', 'danger');
       return;
     }
     if (!file.size) {
@@ -564,7 +564,7 @@ export default function Tools() {
               </div>
               <div style={{ marginTop: 6, maxHeight: 420, overflow: 'auto' }}>
                 {notes.length === 0 ? (
-                  <p className="muted" style={{ fontSize: 10.5, lineHeight: 1.7 }}>笔记保存在本地，不进入服务端存储。</p>
+                  <p className="muted" style={{ fontSize: 13, lineHeight: 1.7 }}>笔记保存在本地，不进入服务端存储。</p>
                 ) : (
                   notes.map((note) => (
                     <div key={note.id} className="mini-row">
@@ -599,8 +599,8 @@ export default function Tools() {
           <div className="card">
             <div className="between" style={{ flexWrap: 'wrap', gap: 10 }}>
               <div>
-                <strong style={{ fontSize: 12 }}>跨端文件传输</strong>
-                <p className="muted" style={{ fontSize: 10, marginTop: 2 }}>上传后可在手机、电脑与 Web 端登录同一账号下载。</p>
+                <strong style={{ fontSize: 14 }}>跨端文件传输</strong>
+                <p className="muted" style={{ fontSize: 12, marginTop: 2 }}>上传后可在手机、电脑与 Web 端登录同一账号下载。</p>
               </div>
               <Btn size="sm" variant="primary" icon={<Upload size={13} />} onClick={() => fileRef.current?.click()} disabled={uploading}>
                 {uploading ? '上传中…' : '上传文件'}
@@ -724,7 +724,7 @@ export default function Tools() {
             )}
           </div>
         ) : (
-          <p className="mono" style={{ fontSize: 8, color: 'var(--faint)', letterSpacing: '0.08em' }}>
+          <p className="mono" style={{ fontSize: 11, color: 'var(--faint)', letterSpacing: '0.08em' }}>
             SUPPORTED · wepo://contact / meeting / doc / attendance
           </p>
         )}
@@ -740,8 +740,8 @@ export default function Tools() {
       >
         <div style={{ display: 'grid', justifyItems: 'center', gap: 12 }}>
           {myQrData ? <img src={myQrData} alt="我的二维码" style={{ width: 280, height: 280, border: '1px solid var(--line)' }} /> : <span className="muted">正在生成…</span>}
-          <strong style={{ fontSize: 14 }}>{me?.name}</strong>
-          <span className="mono" style={{ fontSize: 9, color: 'var(--muted)' }}>{me?.title} · {me?.employeeNo}</span>
+          <strong style={{ fontSize: 16 }}>{me?.name}</strong>
+          <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>{me?.title} · {me?.employeeNo}</span>
         </div>
       </Modal>
 

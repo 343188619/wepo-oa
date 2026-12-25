@@ -28,13 +28,11 @@ type VersionInfo = {
   publishedAt?: string | null;
 };
 
-const GA_APK = 'https://ga.wepo2021.org/downloads/wepo-android.apk';
-
 const features = [
   { icon: MessageSquare, title: '实时消息', desc: '万人群同步、已读回执与消息撤回' },
   { icon: CalendarCheck, title: '考勤审批', desc: '定位打卡、审批流转、公文签发' },
   { icon: Cloud, title: '云端资料', desc: '文件、会议纪要与通讯录随身携带' },
-  { icon: Zap, title: '全球加速', desc: '专线直连，跨区域访问稳定低延迟' }
+  { icon: Zap, title: '高效协同', desc: '即时提醒、待办与日程同步' }
 ];
 
 const steps = [
@@ -75,7 +73,9 @@ export default function DownloadPage() {
   }, []);
 
   const apkHref = info?.apkUrl || '/downloads/wepo-android.apk';
-  const qrTarget = /^https?:\/\//i.test(apkHref) ? apkHref : GA_APK;
+  const qrTarget = /^https?:\/\//i.test(apkHref)
+    ? apkHref
+    : (typeof window !== 'undefined' ? new URL(apkHref, window.location.origin).toString() : apkHref);
 
   useEffect(() => {
     let alive = true;
@@ -137,8 +137,8 @@ export default function DownloadPage() {
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.8, delay: 0.16, ease: [0.16, 1, 0.3, 1] }}
             >
-              把消息、考勤、审批、公文与云盘装进口袋。安装包由全球加速专线分发，
-              跨区域下载更快、更稳定，登录后自动同步工作空间。
+              把消息、考勤、审批、公文与云盘装进口袋。安装包由 WEPO 办公服务器直接分发，
+              下载安装后登录即可同步工作空间。
             </motion.p>
 
             <motion.div
@@ -154,7 +154,7 @@ export default function DownloadPage() {
                 <span className="dl-download-text">
                   <strong>下载安卓安装包</strong>
                   <small className="mono">
-                    ANDROID APK · {info ? formatSize(info.size) : '全球加速下载'}
+                    ANDROID APK · {info ? formatSize(info.size) : '官方安装包'}
                   </small>
                 </span>
                 <ArrowUpRight size={16} className="dl-download-arrow" />
@@ -221,7 +221,7 @@ export default function DownloadPage() {
                     ['战略委员会', '本周例会纪要已同步', '3'],
                     ['产品研发部', '安装包 2.5.3 已发布', '1'],
                     ['行政与人事', '考勤报表已生成', ''],
-                    ['全球加速专线', '连接稳定 · 不限流量', '']
+                    ['产品公告', '新版客户端已发布', '']
                   ].map(([name, text, badge], index) => (
                     <div className={`dl-phone-row${index === 0 ? ' active' : ''}`} key={name}>
                       <span className="dl-phone-dot">{name.slice(0, 1)}</span>
@@ -280,7 +280,7 @@ export default function DownloadPage() {
               {info ? `BUILD ${info.versionCode}` : 'BUILD 16'}
             </span>
           </div>
-          <p>{info?.notes || '版本检查与安装包下载已切换至全球加速专线，下载更快更稳定。'}</p>
+          <p>{info?.notes || '版本检查与安装包均从 WEPO 办公服务器获取。'}</p>
           <div className="dl-notes-foot">
             <span className="mono">
               <Lock size={11} /> 官方签名 · 安全安装
@@ -296,7 +296,7 @@ export default function DownloadPage() {
 
         <footer className="dl-foot">
           <span>WEPO INTERNAL OS · 2026</span>
-          <span className="mono">CHONGQING · GLOBAL ACCELERATION</span>
+          <span className="mono">CHONGQING · WEPO OFFICE</span>
         </footer>
       </div>
     </div>

@@ -221,8 +221,6 @@ fun UpdateDialog(
     onPause: () -> Unit,
     onInstall: () -> Unit,
     onLater: () -> Unit,
-    vpnActive: Boolean = false,
-    onDisableVpn: (() -> Unit)? = null,
 ) {
     val strings = LocalStrings.current
     val colors = WeTheme.colors
@@ -283,36 +281,6 @@ fun UpdateDialog(
                             text = "上下滑动可查看完整更新说明",
                             style = WeTheme.type.caption2,
                             color = colors.ink3,
-                        )
-                    }
-                }
-                // 检测到全球加速 VPN 正在运行：提示用户一键关闭 VPN 后更新，避免下载绕行加速隧道导致速度很慢
-                if (vpnActive && onDisableVpn != null && status != UpdateDownloadStatus.Downloaded && status != UpdateDownloadStatus.Installing) {
-                    Spacer(Modifier.height(12.dp))
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(WeRadius.r12))
-                            .background(colors.surfaceSunken)
-                            .padding(12.dp),
-                    ) {
-                        WeText(
-                            text = "检测到全球加速（VPN）正在运行",
-                            style = WeTheme.type.footnote,
-                            color = colors.ink,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        WeText(
-                            text = "开着 VPN 更新会绕行加速线路，下载速度会明显变慢。建议先一键关闭 VPN，再继续更新。",
-                            style = WeTheme.type.caption1,
-                            color = colors.ink2,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        WeButton(
-                            text = "一键关闭 VPN 并继续更新",
-                            onClick = onDisableVpn,
-                            variant = WeButtonVariant.Secondary,
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }

@@ -9,6 +9,7 @@ import {
   MessageSquare,
   Phone,
   Search,
+  ShieldBan,
   UserMinus,
   UserPlus,
   Users,
@@ -64,6 +65,41 @@ export default function Contacts() {
   const [requestError, setRequestError] = useState('');
   const [requestBusy, setRequestBusy] = useState(false);
   const [actionBusy, setActionBusy] = useState('');
+  const [blockedIds, setBlockedIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    api.get<{ blockedIds: string[] }>('/api/blocks')
+      .then((result) => setBlockedIds(result.blockedIds || []))
+      .catch(() => undefined);
+  }, []);
+
+  const toggleBlock = (user: User) => {
+    const blocked = blockedIds.includes(user.id);
+    confirm({
+      title: blocked ? `解除对「${user.name}」的拉黑？` : `拉黑「${user.name}」？`,
+      message: blocked
+        ? '解除后对方可以再次给你发送消息、发起通话与好友申请。'
+        : '拉黑后对方无法给你发送消息与发起通话，你也将不再收到对方的好友申请。可随时在黑名单中解除。',
+      confirmText: blocked ? '解除拉黑' : '确认拉黑',
+      danger: !blocked,
+      onConfirm: async () => {
+        try {
+          if (blocked) {
+            await api.del(`/api/blocks/${user.id}`);
+            setBlockedIds((prev) => prev.filter((id) => id !== user.id));
+            toast('已解除拉黑', user.name, 'success');
+          } else {
+            const result = await api.post<{ blockedIds: string[] }>('/api/blocks', { userId: user.id });
+            setBlockedIds(result.blockedIds || [...blockedIds, user.id]);
+            toast('已拉黑', `${user.name} 无法再联系你`, 'success');
+          }
+        } catch (error: any) {
+          toast('操作失败', error.message, 'danger');
+          throw error;
+        }
+      }
+    });
+  };
 
   const friends = useMemo(() => data?.friends || [], [data?.friends]);
   const requests = data?.friendRequests || [];
@@ -313,6 +349,7 @@ export default function Contacts() {
         actions={
           <>
             <Tag tone="acid">{data.users.filter((u) => u.role !== 'bot').length} 名成员</Tag>
+            <Btn size="sm" icon={<ShieldBan size={14} />} onClick={() => navigate('/blacklist')}>黑名单{blockedIds.length ? ` (${blockedIds.length})` : ''}</Btn>
             <Btn size="sm" icon={<MessageSquare size={14} />} onClick={() => navigate('/chat')}>发起会话</Btn>
           </>
         }
@@ -368,7 +405,7 @@ export default function Contacts() {
                   <Search size={13} />
                   <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索姓名、职位或工号" />
                 </div>
-                <span className="mono" style={{ fontSize: 9, color: 'var(--muted)' }}>{visibleUsers.length} RESULTS</span>
+                <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>{visibleUsers.length} RESULTS</span>
                 <span className="grow" />
                 <Tag><Users size={10} /> {dept === 'all' ? '全组织' : data.departments.find((d) => d.id === dept)?.name}</Tag>
               </div>
@@ -603,6 +640,7 @@ export default function Contacts() {
                 <div className="row" style={{ gap: 4, marginTop: 6 }}>
                   <Tag tone="acid">{ROLE_LABEL[selected.role]}</Tag>
                   {isFriend(selected.id) ? <Tag tone="ok">好友</Tag> : null}
+                  {blockedIds.includes(selected.id) ? <Tag tone="danger"><ShieldBan size={9} /> 已拉黑</Tag> : null}
                   {selected.online ? <Tag tone="ok">在线</Tag> : <Tag>离线</Tag>}
                 </div>
               </div>
@@ -632,6 +670,16 @@ export default function Contacts() {
               {isFriend(selected.id) ? <Btn size="sm" icon={<UserMinus size={13} />} onClick={() => removeFriend(selected)}>删除好友</Btn> : null}
               <Btn size="sm" icon={<Phone size={13} />} onClick={() => startCall(selected)}>语音</Btn>
               <Btn size="sm" icon={<Mail size={13} />} onClick={() => { window.location.href = `mailto:${selected.email}`; }}>邮件</Btn>
+              {selected.id !== me?.id ? (
+                <Btn
+                  size="sm"
+                  variant={blockedIds.includes(selected.id) ? 'quiet' : 'danger'}
+                  icon={<ShieldBan size={13} />}
+                  onClick={() => toggleBlock(selected)}
+                >
+                  {blockedIds.includes(selected.id) ? '解除拉黑' : '拉黑'}
+                </Btn>
+              ) : null}
             </div>
 
             <div className="info-block" style={{ marginTop: 16 }}>

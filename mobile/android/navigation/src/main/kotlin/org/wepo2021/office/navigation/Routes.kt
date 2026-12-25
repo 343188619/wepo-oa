@@ -58,10 +58,6 @@ data object SearchRoute
 @Serializable
 data object MeRoute
 
-/** 全球加速（WEPO GLOBAL）：账号授权、分流模式、线路选择、连接/断开与流量面板；autoStart 用于快捷入口。 */
-@Serializable
-data class AccelRoute(val autoStart: Boolean = false)
-
 /** 关于页：应用/组织信息、联系方式与三份协议全文。 */
 @Serializable
 data object AboutRoute

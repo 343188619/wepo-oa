@@ -56,13 +56,21 @@ function load() {
 const data = load();
 let timer = null;
 let dirty = false;
+let lastBackupAt = 0;
+const BACKUP_INTERVAL_MS = 5 * 60 * 1000;
 
 function writeNow() {
   if (!dirty) return;
   const tmp = `${dbFile}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+  // 使用紧凑 JSON 显著降低序列化 CPU、内存峰值与磁盘写入量，提升高并发下 OA 响应速度。
+  fs.writeFileSync(tmp, JSON.stringify(data));
   try {
-    if (fs.existsSync(dbFile)) fs.copyFileSync(dbFile, backupFile);
+    // 备份文件不需要每次写入都复制（5MB 数据每次双写 IO 会拖慢主线程），每 5 分钟保留一次兜底备份即可。
+    const now = Date.now();
+    if (fs.existsSync(dbFile) && now - lastBackupAt > BACKUP_INTERVAL_MS) {
+      fs.copyFileSync(dbFile, backupFile);
+      lastBackupAt = now;
+    }
     fs.renameSync(tmp, dbFile);
     dirty = false;
   } catch (error) {
@@ -88,7 +96,7 @@ export function persist() {
     } catch (error) {
       console.error('[wepo] 定时持久化失败', error.message);
     }
-  }, 150);
+  }, 300);
 }
 
 export function flush() {

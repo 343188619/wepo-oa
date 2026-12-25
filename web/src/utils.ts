@@ -82,6 +82,44 @@ export function formatSize(bytes: number) {
   return `${value >= 10 || index === 0 ? Math.round(value) : value.toFixed(1)} ${units[index]}`;
 }
 
+/** 是否位于中国大陆范围外（境外无需做 GCJ-02 偏移）。 */
+export function outOfChina(lat: number, lng: number) {
+  return lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271;
+}
+
+function transformLatGcj(x: number, y: number) {
+  let ret = -100 + 2 * x + 3 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x));
+  ret += ((20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2) / 3;
+  ret += ((20 * Math.sin(y * Math.PI) + 40 * Math.sin((y / 3) * Math.PI)) * 2) / 3;
+  ret += ((160 * Math.sin((y / 12) * Math.PI) + 320 * Math.sin((y * Math.PI) / 30)) * 2) / 3;
+  return ret;
+}
+
+function transformLngGcj(x: number, y: number) {
+  let ret = 300 + x + 2 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x));
+  ret += ((20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2) / 3;
+  ret += ((20 * Math.sin(x * Math.PI) + 40 * Math.sin((x / 3) * Math.PI)) * 2) / 3;
+  ret += ((150 * Math.sin((x / 12) * Math.PI) + 300 * Math.sin((x / 30) * Math.PI)) * 2) / 3;
+  return ret;
+}
+
+/**
+ * WGS-84 → GCJ-02（高德/腾讯地图使用的国测局加密坐标）。
+ * 浏览器与 App 的 GPS 定位为 WGS-84，直接拼到高德地图链接会偏移数百米，打开前必须转换。
+ */
+export function wgs84ToGcj02(lat: number, lng: number): { lat: number; lng: number } {
+  if (outOfChina(lat, lng)) return { lat, lng };
+  let dLat = transformLatGcj(lng - 105, lat - 35);
+  let dLng = transformLngGcj(lng - 105, lat - 35);
+  const radLat = (lat / 180) * Math.PI;
+  let magic = Math.sin(radLat);
+  magic = 1 - 0.00669342162296594323 * magic * magic;
+  const sqrtMagic = Math.sqrt(magic);
+  dLat = (dLat * 180) / (((6378245 * (1 - 0.00669342162296594323)) / (magic * sqrtMagic)) * Math.PI);
+  dLng = (dLng * 180) / ((6378245 / sqrtMagic) * Math.cos(radLat) * Math.PI);
+  return { lat: lat + dLat, lng: lng + dLng };
+}
+
 export function formatMoney(value: number | null) {
   if (value === null || value === undefined) return '—';
   return '¥' + value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -108,4 +146,27 @@ export function toLocalInput(value: string | Date) {
   const d = new Date(value);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+
+/** 与安卓 Verification.isCouncilSubtree 同规则：理事会子树或显式 verified 才显示官方认证徽章。 */
+const COUNCIL_ROOT_NAMES = new Set(['理事会（常务理事会）', '常任理事会', '常务理事会']);
+
+export function isCouncilVerified(
+  user: { deptId?: string; role?: string; verified?: boolean } | null | undefined,
+  departments: { id: string; name: string; parentId?: string | null }[]
+): boolean {
+  if (!user || user.role === "bot") return false;
+  if (typeof user.verified === "boolean") return user.verified;
+  const roots = new Set(departments.filter((d) => COUNCIL_ROOT_NAMES.has(d.name)).map((d) => d.id));
+  const byId = new Map(departments.map((d) => [d.id, d]));
+  let current = user.deptId ? byId.get(user.deptId) : undefined;
+  const seen = new Set<string>();
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id);
+    if (roots.has(current.id)) return true;
+    if (!current.parentId) return false;
+    current = byId.get(current.parentId);
+  }
+  return false;
 }

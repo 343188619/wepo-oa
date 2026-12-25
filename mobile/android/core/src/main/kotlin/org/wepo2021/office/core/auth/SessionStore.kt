@@ -73,50 +73,9 @@ class SessionStore(private val context: Context) {
 
     val hasSession: Boolean get() = !_token.value.isNullOrBlank()
 
-    // ---- 全球加速（GA）会话：与 OA 会话同在加密偏好中，OA 退出时随 clear() 一起清空 ----
+    // ---- 设备标识（仅供接口请求头使用） ----
 
-    var accelToken: String
-        get() = prefs?.getString(KEY_ACCEL_TOKEN, null).orEmpty()
-        set(value) {
-            prefs?.edit()?.putString(KEY_ACCEL_TOKEN, value)?.apply()
-        }
-
-    var accelPhone: String
-        get() = prefs?.getString(KEY_ACCEL_PHONE, null).orEmpty()
-        set(value) {
-            prefs?.edit()?.putString(KEY_ACCEL_PHONE, value)?.apply()
-        }
-
-    var accelAccount: String
-        get() = prefs?.getString(KEY_ACCEL_ACCOUNT, null).orEmpty()
-        set(value) {
-            prefs?.edit()?.putString(KEY_ACCEL_ACCOUNT, value)?.apply()
-        }
-
-    var accelMode: String
-        get() = prefs?.getString(KEY_ACCEL_MODE, null)?.takeIf { it == "global" } ?: "rule"
-        set(value) {
-            prefs?.edit()?.putString(KEY_ACCEL_MODE, if (value == "global") "global" else "rule")?.apply()
-        }
-
-    var accelEnabled: Boolean
-        get() = prefs?.getBoolean(KEY_ACCEL_ENABLED, true) ?: true
-        set(value) {
-            prefs?.edit()?.putBoolean(KEY_ACCEL_ENABLED, value)?.apply()
-        }
-
-    /** 仅退出全球加速账号：不影响 OA 登录态与其他数据。 */
-    fun clearAccel() {
-        prefs?.edit()
-            ?.remove(KEY_ACCEL_TOKEN)
-            ?.remove(KEY_ACCEL_PHONE)
-            ?.remove(KEY_ACCEL_ACCOUNT)
-            ?.remove(KEY_ACCEL_MODE)
-            ?.remove(KEY_ACCEL_ENABLED)
-            ?.apply()
-    }
-
-    /** 设备标识：GA 接口用，首次生成后固定，不含任何个人信息。 */
+    /** 设备标识：接口请求头使用，首次生成后固定，不含任何个人信息。 */
     val deviceId: String by lazy {
         val existing = prefs?.getString(KEY_DEVICE_ID, null)
         if (existing != null) return@lazy existing
@@ -129,11 +88,6 @@ class SessionStore(private val context: Context) {
         const val KEY_TOKEN = "oa_token"
         const val KEY_USER = "oa_user"
         const val KEY_DEVICE_ID = "device_id"
-        const val KEY_ACCEL_TOKEN = "accel_token"
-        const val KEY_ACCEL_PHONE = "accel_phone"
-        const val KEY_ACCEL_ACCOUNT = "accel_account"
-        const val KEY_ACCEL_MODE = "accel_mode"
-        const val KEY_ACCEL_ENABLED = "accel_enabled"
     }
 }
 

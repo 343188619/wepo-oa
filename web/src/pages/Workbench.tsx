@@ -2,16 +2,19 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Aperture,
+  Bell,
   CalendarDays,
   Check,
   ClipboardCheck,
   Clock3,
   HardDrive,
   Megaphone,
+  Sparkles,
   MessageSquare,
   ScrollText,
   Search,
   Settings,
+  ShieldBan,
   ShieldCheck,
   UserCog,
   Users,
@@ -54,6 +57,7 @@ const APP_GROUPS = [
     index: '03',
     items: [
       { label: '人事管理', desc: '档案、合同、绩效、招聘', to: '/hr', icon: UserCog },
+      { label: 'AI 助手', desc: '待办梳理、公告总结与问答', to: '/assistant', icon: Sparkles },
       { label: '工具箱', desc: '扫一扫、收藏、传输助手', to: '/tools', icon: Wrench }
     ]
   },
@@ -62,6 +66,11 @@ const APP_GROUPS = [
     title: '系统',
     index: '04',
     items: [
+      { label: '通话记录', desc: '呼入呼出、未接与一键回电', to: '/calls', icon: MessageSquare },
+      { label: '通知中心', desc: '审批、公告、@ 提及与系统通知', to: '/notifications', icon: Bell },
+      { label: '黑名单', desc: '已拉黑成员管理，可随时解除', to: '/blacklist', icon: ShieldBan },
+      { label: '帮助中心', desc: '使用指南、快捷键与常见问题', to: '/help', icon: Search },
+      { label: '关于与协议', desc: '组织介绍、版本信息与协议条款', to: '/settings/about', icon: ShieldCheck },
       { label: '管理后台', desc: '成员、权限、审计', to: '/admin', icon: ShieldCheck, adminOnly: true },
       { label: '个人设置', desc: '隐私、安全、外观', to: '/settings', icon: Settings }
     ]
@@ -69,7 +78,7 @@ const APP_GROUPS = [
 ];
 
 export default function Workbench() {
-  const { data, me, refresh, toast } = useApp();
+  const { data, me, refresh, toast, appConfig } = useApp();
   const navigate = useNavigate();
   const [appQuery, setAppQuery] = useState('');
   const [mobileTab, setMobileTab] = useState<'apps' | 'notices' | 'more'>('apps');
@@ -116,6 +125,15 @@ export default function Workbench() {
   };
 
   const deptName = data.departments.find((d) => d.id === me.deptId)?.name || '';
+  const hotEntries = (appConfig?.entries || []).filter(
+    (item) => item && item.enabled !== false && (!appQuery.trim() || String(item.title || item.text || '').includes(appQuery.trim()))
+  );
+  const openHotEntry = (item: any) => {
+    const link = String(item?.linkUrl || item?.url || item?.link || '');
+    if (!link) return;
+    if (/^https?:\/\//i.test(link)) window.open(link, '_blank', 'noreferrer');
+    else navigate(link);
+  };
 
   return (
     <div className={`page wb-tab-${mobileTab}`}>
@@ -180,7 +198,7 @@ export default function Workbench() {
                   placeholder="搜索应用，例如：审批、会议、云盘"
                 />
               </div>
-              <span className="mono" style={{ fontSize: 8, color: 'var(--faint)' }}>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>
                 {visibleGroups.reduce((sum, group) => sum + group.items.length, 0)} APPS
               </span>
             </div>
@@ -207,6 +225,24 @@ export default function Workbench() {
                 </div>
               ))
             )}
+            {hotEntries.length > 0 ? (
+              <div>
+                <SectionLabel index="05">运营入口</SectionLabel>
+                <div className="app-grid">
+                  {hotEntries.map((item, index) => (
+                    <button key={String(item.id || index)} className="app-card hot-app-card" onClick={() => openHotEntry(item)}>
+                      <span className="app-icon">
+                        {item.imageUrl ? <img src={item.imageUrl} alt="" /> : <Megaphone size={18} strokeWidth={1.5} />}
+                      </span>
+                      <div>
+                        <strong>{item.title || item.text || '活动'}</strong>
+                        <span>{item.desc || item.content || '点击查看详情'}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
           </div>
 
           <div className="wb-notices">
@@ -221,13 +257,13 @@ export default function Workbench() {
                       <div className="row" style={{ gap: 8 }}>
                         {item.pinned ? <Tag tone="acid">置顶</Tag> : null}
                         <Tag>{item.category}</Tag>
-                        <strong style={{ fontSize: 13 }}>{item.title}</strong>
+                        <strong style={{ fontSize: 15 }}>{item.title}</strong>
                       </div>
-                      <span className="mono" style={{ fontSize: 8, color: 'var(--faint)' }}>
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>
                         {relativeTime(item.createdAt)}
                       </span>
                     </div>
-                    <p className="muted" style={{ fontSize: 11, marginTop: 6, lineHeight: 1.7 }}>
+                    <p className="muted" style={{ fontSize: 13, marginTop: 6, lineHeight: 1.7 }}>
                       {item.content.slice(0, 70)}…
                     </p>
                   </Card>
@@ -285,8 +321,8 @@ export default function Workbench() {
             <div className="row" style={{ gap: 10, marginBottom: 10 }}>
               <Avatar name={me.name} id={me.id} size={38} online />
               <div className="grow">
-                <strong style={{ fontSize: 12 }}>{me.name}</strong>
-                <div className="mono" style={{ fontSize: 8, color: 'var(--muted)' }}>{me.employeeNo} · {me.title}</div>
+                <strong style={{ fontSize: 14 }}>{me.name}</strong>
+                <div className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>{me.employeeNo} · {me.title}</div>
               </div>
             </div>
             <div className="side-stat"><span>组织成员</span><b>{data.users.filter((u) => u.role !== 'bot').length}</b></div>

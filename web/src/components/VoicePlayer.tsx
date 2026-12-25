@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Pause, Play } from 'lucide-react';
+import { Pause, Play, RotateCw } from 'lucide-react';
 
 const WAVE = [6, 11, 15, 8, 13, 18, 10, 7, 14, 9, 16, 11, 6, 12, 15, 8, 10, 6];
 
@@ -8,51 +8,101 @@ export default function VoicePlayer({ url, duration }: { url: string; duration: 
   const [playing, setPlaying] = useState(false);
   const [current, setCurrent] = useState(0);
   const [total, setTotal] = useState(duration);
+  const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const finalSrc = attempt > 0 ? `${url}${url.includes('?') ? '&' : '?'}retry=${attempt}` : url;
+
+  useEffect(() => {
+    setPlaying(false);
+    setCurrent(0);
+    setFailed(false);
+    setLoading(false);
+    setTotal(duration);
+  }, [url, duration]);
 
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    const onTime = () => setCurrent(audio.currentTime);
-    const onMeta = () => {
-      if (Number.isFinite(audio.duration) && audio.duration > 0) setTotal(audio.duration);
-    };
-    const onEnd = () => {
-      setPlaying(false);
-      setCurrent(0);
-      audio.currentTime = 0;
-    };
-    audio.addEventListener('timeupdate', onTime);
-    audio.addEventListener('loadedmetadata', onMeta);
-    audio.addEventListener('ended', onEnd);
-    return () => {
-      audio.removeEventListener('timeupdate', onTime);
-      audio.removeEventListener('loadedmetadata', onMeta);
-      audio.removeEventListener('ended', onEnd);
-    };
-  }, [url]);
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (playing) {
-      audio.play().catch(() => setPlaying(false));
-    } else {
-      audio.pause();
+    try {
+      audio.load();
+    } catch {
+      /* ignore */
     }
-  }, [playing]);
+  }, [finalSrc]);
+
+  const togglePlay = async () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (failed) {
+      setFailed(false);
+      setAttempt((value) => value + 1);
+      return;
+    }
+    if (playing) {
+      audio.pause();
+      setPlaying(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      if (audio.readyState < 2) audio.load();
+      await audio.play();
+      setPlaying(true);
+    } catch {
+      // 某些移动端浏览器在异步状态更新后会丢失用户手势，这里同步重试一次
+      try {
+        audio.currentTime = 0;
+        await audio.play();
+        setPlaying(true);
+      } catch {
+        setFailed(true);
+        setPlaying(false);
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const progress = total > 0 ? Math.min(1, current / total) : 0;
 
   return (
-    <span className="voice-player">
-      <audio ref={audioRef} src={url} preload="metadata" />
+    <span className={`voice-player${failed ? ' is-failed' : ''}`}>
+      <audio
+        ref={audioRef}
+        src={finalSrc}
+        preload="auto"
+        playsInline
+        onTimeUpdate={(event) => setCurrent(event.currentTarget.currentTime)}
+        onLoadedMetadata={(event) => {
+          const value = event.currentTarget.duration;
+          if (Number.isFinite(value) && value > 0) setTotal(value);
+        }}
+        onEnded={(event) => {
+          setPlaying(false);
+          setCurrent(0);
+          event.currentTarget.currentTime = 0;
+        }}
+        onError={() => {
+          setPlaying(false);
+          setLoading(false);
+          setFailed(true);
+        }}
+      />
       <button
         type="button"
         className="voice-play"
-        aria-label={playing ? '暂停语音' : '播放语音'}
-        onClick={() => setPlaying((prev) => !prev)}
+        aria-label={failed ? '播放失败，点击重试' : playing ? '暂停语音' : '播放语音'}
+        title={failed ? '播放失败，点击重试' : playing ? '暂停' : '播放'}
+        onClick={() => void togglePlay()}
       >
-        {playing ? <Pause size={11} fill="currentColor" /> : <Play size={11} fill="currentColor" />}
+        {failed ? (
+          <RotateCw size={13} />
+        ) : playing ? (
+          <Pause size={12} fill="currentColor" />
+        ) : (
+          <Play size={12} fill="currentColor" />
+        )}
       </button>
       <button
         type="button"
@@ -82,7 +132,9 @@ export default function VoicePlayer({ url, duration }: { url: string; duration: 
           ))}
         </span>
       </button>
-      <span className="voice-duration">{Math.round(total)}″</span>
+      <span className="voice-duration">
+        {failed ? '播放失败' : loading ? '加载中…' : `${Math.round(total)}″`}
+      </span>
     </span>
   );
 }

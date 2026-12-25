@@ -131,10 +131,10 @@ export default function Attendance() {
             <span><ShieldCheck size={10} /> 定位校验已开启</span>
           </div>
           <div className="row" style={{ gap: 14, marginTop: 14 }}>
-            <span className="mono" style={{ fontSize: 10, color: 'var(--muted)' }}>
+            <span className="mono" style={{ fontSize: 12, color: 'var(--muted)' }}>
               上班 {todayRecord?.clockIn || '--:--'}
             </span>
-            <span className="mono" style={{ fontSize: 10, color: 'var(--muted)' }}>
+            <span className="mono" style={{ fontSize: 12, color: 'var(--muted)' }}>
               下班 {todayRecord?.clockOut || '--:--'}
             </span>
             <Tag tone={todayRecord?.status === '迟到' ? 'danger' : 'ok'}>
@@ -179,7 +179,7 @@ export default function Attendance() {
           <div className="cal-head">
             <div className="row" style={{ gap: 8 }}>
               <strong>{year} 年 {monthIndex + 1} 月</strong>
-              <span className="mono" style={{ fontSize: 8, color: 'var(--faint)' }}>ATTENDANCE</span>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>ATTENDANCE</span>
             </div>
             <div className="row" style={{ gap: 2 }}>
               <Btn size="sm" variant="quiet" onClick={() => setMonth(new Date(year, monthIndex - 1, 1))}>←</Btn>
@@ -245,7 +245,7 @@ export default function Attendance() {
                 <div className="profile-row"><span>地点</span><strong>{selectedRecord.location || '—'}</strong></div>
               </div>
             ) : (
-              <p className="muted" style={{ fontSize: 11, lineHeight: 1.7 }}>
+              <p className="muted" style={{ fontSize: 13, lineHeight: 1.7 }}>
                 点击日历中的日期查看打卡明细。迟到、缺卡会在当天自动生成补卡待办。
               </p>
             )}
@@ -283,7 +283,7 @@ export default function Attendance() {
           <option value="休息">休息</option>
           <option value="打卡中">打卡中</option>
         </select>
-        <span className="mono" style={{ fontSize: 8, color: 'var(--faint)' }}>{filteredRecords.length} RECORDS</span>
+        <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>{filteredRecords.length} RECORDS</span>
       </div>
       <div className="table-wrap">
         <table className="table">

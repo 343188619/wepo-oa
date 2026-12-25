@@ -152,11 +152,35 @@ export default function HR() {
     }
   };
 
-  const deptPerformance = data.departments.map((dept, index) => ({
-    name: dept.name,
-    progress: 58 + ((index * 9) % 40),
-    score: (3.4 + ((index * 3) % 7) / 10).toFixed(1)
-  }));
+  // 绩效进度基于真实考勤与审批数据计算，不再使用静态伪造数字
+  const deptPerformance = data.departments
+    .map((dept) => {
+      const deptMembers = members.filter((user) => user.deptId === dept.id);
+      if (deptMembers.length === 0) return null;
+      const ids = new Set(deptMembers.map((user) => user.id));
+      const records = data.attendance.filter((record) => ids.has(record.userId));
+      const present = records.filter((record) => Boolean(record.clockIn) || record.status === '正常' || record.status === '已打卡').length;
+      const attendanceRate = records.length ? Math.round((present / records.length) * 100) : 0;
+      const approvals = data.approvals.filter((approval) => ids.has(approval.applicantId));
+      const approved = approvals.filter((approval) => approval.status === 'approved').length;
+      const approvalRate = approvals.length ? approved / approvals.length : 0.8;
+      const progress = records.length ? Math.min(100, attendanceRate) : Math.round(approvalRate * 100);
+      const score = (3 + approvalRate * 2).toFixed(1);
+      return { name: dept.name, progress, score, members: deptMembers.length };
+    })
+    .filter(Boolean) as { name: string; progress: number; score: string; members: number }[];
+  // 绩效评级分布：由真实审批与考勤综合派生，避免静态分布误导
+  const performanceDistribution = deptPerformance.reduce(
+    (acc, dept) => {
+      const avg = Number(dept.score);
+      if (avg >= 4.8) acc.s += dept.members;
+      else if (avg >= 4.2) acc.a += dept.members;
+      else if (avg >= 3.5) acc.b += dept.members;
+      else acc.c += dept.members;
+      return acc;
+    },
+    { s: 0, a: 0, b: 0, c: 0 }
+  );
 
   return (
     <div className="page">
@@ -174,7 +198,7 @@ export default function HR() {
             <div className="profile-row"><span>账号</span><strong>{onboardCredential.username}</strong></div>
             <div className="profile-row">
               <span>初始密码</span>
-              <code style={{ userSelect: 'all', fontSize: 13 }}>{onboardCredential.password}</code>
+              <code style={{ userSelect: 'all', fontSize: 15 }}>{onboardCredential.password}</code>
             </div>
             <Btn size="sm" variant="quiet" onClick={() => {
               navigator.clipboard?.writeText(`账号：${onboardCredential.username}\n初始密码：${onboardCredential.password}`);
@@ -233,7 +257,7 @@ export default function HR() {
             placeholder="搜索员工、职位、工号或部门"
           />
         </div>
-        <span className="mono" style={{ fontSize: 9, color: 'var(--muted)' }}>
+        <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>
           {filtered.length} 名员工
         </span>
       </div>
@@ -304,11 +328,11 @@ export default function HR() {
                         {item.status === 'approved' ? '已通过' : item.status === 'rejected' ? '已驳回' : item.status === 'withdrawn' ? '已撤回' : '审批中'}
                       </span>
                     </div>
-                    <span className="mono" style={{ fontSize: 8, color: 'var(--faint)' }}>{formatDate(item.createdAt)}</span>
+                    <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>{formatDate(item.createdAt)}</span>
                   </div>
                 ))}
               {data.approvals.filter((item) => item.type === '人事').length === 0 ? (
-                <p className="muted" style={{ fontSize: 10 }}>暂无人事异动记录</p>
+                <p className="muted" style={{ fontSize: 12 }}>暂无人事异动记录</p>
               ) : null}
             </div>
           </div>
@@ -327,7 +351,7 @@ export default function HR() {
                   {label}
                 </Btn>
               )) : <Tag>只读视图 · 无办理权限</Tag>}
-              <p className="muted" style={{ fontSize: 10, lineHeight: 1.7 }}>
+              <p className="muted" style={{ fontSize: 12, lineHeight: 1.7 }}>
                 所有异动都会生成审批单，涉及权限变更的节点需管理员确认。
               </p>
             </div>
@@ -362,65 +386,107 @@ export default function HR() {
       ) : null}
 
       {tab === 'payroll' ? (
-        <div className="table-wrap" style={{ marginTop: 18 }}>
-          <table className="table">
-            <thead>
-              <tr><th>员工</th><th>基本工资</th><th>岗位津贴</th><th>绩效系数</th><th>应发合计</th><th>发放状态</th></tr>
-            </thead>
-            <tbody>
-              {filtered.slice(0, 16).map((user, index) => {
-                const base = PAY_BASE[user.role] || 22000;
-                const allowance = 1200 + (index % 5) * 300;
-                const factor = 0.9 + ((index % 4) * 0.05);
-                return (
-                  <tr key={user.id}>
-                    <td><div className="row" style={{ gap: 6 }}><Avatar name={user.name} id={user.id} size={24} />{user.name}</div></td>
-                    <td className="mono">¥{base.toLocaleString()}</td>
-                    <td className="mono">¥{allowance.toLocaleString()}</td>
-                    <td className="mono">{factor.toFixed(2)}</td>
-                    <td className="mono">¥{Math.round((base + allowance) * factor).toLocaleString()}</td>
-                    <td><Tag tone="ok">已发放</Tag></td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          <p className="muted" style={{ fontSize: 9, padding: 10 }}>薪酬数据已脱敏，仅管理员与本人可见。</p>
-        </div>
+        <>
+          <div className="demo-banner">
+            <Tag tone="danger">演示数据</Tag>
+            <span>薪酬模块尚未接入后端薪酬系统，以下金额按角色与在岗人数估算，仅用于界面演示，不代表真实工资，不可作为发放依据。</span>
+          </div>
+          <div className="table-wrap" style={{ marginTop: 12 }}>
+            <table className="table">
+              <thead>
+                <tr><th>员工</th><th>基本工资（估算）</th><th>岗位津贴（估算）</th><th>绩效系数（估算）</th><th>应发合计（估算）</th><th>发放状态</th></tr>
+              </thead>
+              <tbody>
+                {filtered.slice(0, 16).map((user, index) => {
+                  const base = PAY_BASE[user.role] || 22000;
+                  const allowance = 1200 + (index % 5) * 300;
+                  const factor = 0.9 + ((index % 4) * 0.05);
+                  return (
+                    <tr key={user.id}>
+                      <td><div className="row" style={{ gap: 6 }}><Avatar name={user.name} id={user.id} size={24} />{user.name}</div></td>
+                      <td className="mono">¥{base.toLocaleString()}</td>
+                      <td className="mono">¥{allowance.toLocaleString()}</td>
+                      <td className="mono">{factor.toFixed(2)}</td>
+                      <td className="mono">¥{Math.round((base + allowance) * factor).toLocaleString()}</td>
+                      <td><Tag>演示</Tag></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <p className="muted" style={{ fontSize: 11, padding: 10 }}>演示估算数据 · 未接入薪酬后端；真实薪酬请以财务系统为准。</p>
+          </div>
+        </>
       ) : null}
 
       {tab === 'performance' ? (
-        <div className="admin-grid" style={{ marginTop: 18 }}>
-          <div className="panel-block">
-            <div className="panel-head"><strong>Q4 绩效进度</strong><Tag>进行中</Tag></div>
-            <div className="panel-body" style={{ display: 'grid', gap: 12 }}>
-              {deptPerformance.map((dept) => (
-                <div key={dept.name}>
-                  <div className="between" style={{ marginBottom: 4 }}>
-                    <span style={{ fontSize: 11 }}>{dept.name}</span>
-                    <span className="mono" style={{ fontSize: 9, color: 'var(--muted)' }}>{dept.progress}% · {dept.score}</span>
+        <>
+          <div className="demo-banner">
+            <Tag tone="ok">真实数据</Tag>
+            <span>绩效进度由真实考勤打卡率与审批通过率计算得出，用于辅助管理者了解各部门状态，不替代正式绩效评估。</span>
+          </div>
+          <div className="admin-grid" style={{ marginTop: 12 }}>
+            <div className="panel-block">
+              <div className="panel-head"><strong>部门绩效参考</strong><Tag>实时计算</Tag></div>
+              <div className="panel-body" style={{ display: 'grid', gap: 12 }}>
+                {deptPerformance.length === 0 ? <p className="muted" style={{ fontSize: 13 }}>暂无可统计的部门数据</p> : null}
+                {deptPerformance.map((dept) => (
+                  <div key={dept.name}>
+                    <div className="between" style={{ marginBottom: 4 }}>
+                      <span style={{ fontSize: 13 }}>{dept.name} · {dept.members} 人</span>
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>{dept.progress}% · {dept.score}</span>
+                    </div>
+                    <div style={{ height: 6, background: 'var(--paper-2)' }}>
+                      <div style={{ height: '100%', width: `${dept.progress}%`, background: 'var(--ink)' }} />
+                    </div>
                   </div>
-                  <div style={{ height: 6, background: 'var(--paper-2)' }}>
-                    <div style={{ height: '100%', width: `${dept.progress}%`, background: 'var(--ink)' }} />
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
+            </div>
+            <div className="panel-block">
+              <div className="panel-head"><strong>评级分布（参考）</strong></div>
+              <div className="panel-body">
+                {[
+                  ['S / 卓越', performanceDistribution.s],
+                  ['A / 优秀', performanceDistribution.a],
+                  ['B / 良好', performanceDistribution.b],
+                  ['C / 待改进', performanceDistribution.c]
+                ].map(([label, count]) => (
+                  <div key={String(label)} className="side-stat"><span>{label}</span><b>{count}</b></div>
+                ))}
+                <Btn
+                  size="sm"
+                  variant="quiet"
+                  onClick={async () => {
+                    try {
+                      await api.post('/api/todos', {
+                        title: 'Q4 绩效校准会',
+                        due: new Date(Date.now() + 7 * 86400000).toISOString(),
+                        priority: 'high',
+                        related: '人事'
+                      });
+                      await refresh();
+                      toast('已加入待办', 'Q4 绩效校准会', 'success');
+                    } catch (error: any) {
+                      toast('添加失败', error.message, 'danger');
+                    }
+                  }}
+                >
+                  发起校准会（加入待办）
+                </Btn>
+              </div>
             </div>
           </div>
-          <div className="panel-block">
-            <div className="panel-head"><strong>评级分布</strong></div>
-            <div className="panel-body">
-              {[['S / 卓越', 12], ['A / 优秀', 58], ['B / 良好', 96], ['C / 待改进', 14]].map(([label, count]) => (
-                <div key={String(label)} className="side-stat"><span>{label}</span><b>{count}</b></div>
-              ))}
-              <Btn size="sm" variant="quiet" onClick={() => toast('绩效校准会', '已加入 12 月日程', 'success')}>发起校准会</Btn>
-            </div>
-          </div>
-        </div>
+        </>
       ) : null}
 
       {tab === 'recruit' ? (
-        <div className="meeting-grid" style={{ marginTop: 18 }}>
+        <>
+          <div className="demo-banner">
+            <Tag tone="danger">演示数据</Tag>
+            <span>招聘模块尚未接入后端 ATS，以下职位与候选人数量为演示数据，仅用于展示界面，不代表真实招聘进度。</span>
+          </div>
+        <div className="meeting-grid" style={{ marginTop: 12 }}>
           {RECRUIT.filter(
             (job) =>
               !query.trim() ||
@@ -438,39 +504,47 @@ export default function HR() {
                 <span><Users size={9} /> 候选人 {job.candidates}</span>
               </div>
               <div className="read-progress"><i style={{ width: `${Math.min(100, (job.candidates / 25) * 100)}%` }} /></div>
-              <Btn size="sm" onClick={() => setJobOpen(job)}>查看流程</Btn>
+              <Btn size="sm" variant="quiet" onClick={() => setJobOpen(job)}>查看演示流程</Btn>
             </div>
           ))}
         </div>
+        </>
       ) : null}
 
       {tab === 'training' ? (
-        <div className="admin-grid" style={{ marginTop: 18 }}>
+        <>
+          <div className="demo-banner">
+            <Tag tone="danger">演示数据</Tag>
+            <span>培训模块尚未接入学习平台，以下课程与完成率为演示数据，不可作为培训考核依据。</span>
+          </div>
+        <div className="admin-grid" style={{ marginTop: 12 }}>
           <div className="panel-block">
-            <div className="panel-head"><strong>学习项目</strong><Tag><GraduationCap size={10} /> 4 门</Tag></div>
+            <div className="panel-head"><strong>学习项目（演示）</strong><Tag><GraduationCap size={10} /> 4 门</Tag></div>
             <div className="panel-body">
               {COURSES.map((course) => (
                 <div key={course.name} style={{ padding: '10px 0', borderBottom: '1px solid var(--line)' }}>
                   <div className="between" style={{ marginBottom: 4 }}>
-                    <strong style={{ fontSize: 11 }}>{course.name}</strong>
-                    <span className="mono" style={{ fontSize: 9, color: 'var(--muted)' }}>{course.progress}%</span>
+                    <strong style={{ fontSize: 13 }}>{course.name}</strong>
+                    <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>{course.progress}%</span>
                   </div>
-                  <span className="muted" style={{ fontSize: 9 }}>{course.owner} · {course.people} 人参与</span>
+                  <span className="muted" style={{ fontSize: 11 }}>{course.owner} · {course.people} 人参与 · 演示数据</span>
                   <div className="read-progress" style={{ marginTop: 6 }}><i style={{ width: `${course.progress}%` }} /></div>
                 </div>
               ))}
             </div>
           </div>
           <div className="panel-block">
-            <div className="panel-head"><strong>培训完成率</strong></div>
+            <div className="panel-head"><strong>培训完成率（演示）</strong></div>
             <div className="panel-body">
-              <div className="side-stat"><span>必修完成率</span><b>86%</b></div>
-              <div className="side-stat"><span>平均学时</span><b>12.4h</b></div>
-              <div className="side-stat"><span>本月新增课程</span><b>2</b></div>
-              <div className="side-stat"><span>证书发放</span><b>184</b></div>
+              <div className="side-stat"><span>必修完成率（演示）</span><b>86%</b></div>
+              <div className="side-stat"><span>平均学时（演示）</span><b>12.4h</b></div>
+              <div className="side-stat"><span>本月新增课程（演示）</span><b>2</b></div>
+              <div className="side-stat"><span>证书发放（演示）</span><b>184</b></div>
+              <p className="muted" style={{ fontSize: 12, lineHeight: 1.7 }}>在职成员共 {members.length} 人，真实培训数据待学习平台接入后展示。</p>
             </div>
           </div>
         </div>
+        </>
       ) : null}
 
       <Drawer open={Boolean(selected)} onClose={() => setSelected(null)} title="员工档案" subtitle={selected?.employeeNo}>
@@ -553,7 +627,7 @@ export default function HR() {
           </Field>
         ) : null}
         {lifecycleType === '离职' ? (
-          <p className="muted" style={{ fontSize: 11, lineHeight: 1.7 }}>审批全部通过后将冻结账号并使该成员的所有登录会话失效，请先完成工作交接。</p>
+          <p className="muted" style={{ fontSize: 13, lineHeight: 1.7 }}>审批全部通过后将冻结账号并使该成员的所有登录会话失效，请先完成工作交接。</p>
         ) : null}
         <Field label="说明">
           <Input value={lifecycleReason} onChange={(event) => setLifecycleReason(event.target.value)} placeholder="填写原因、生效时间或交接安排" />

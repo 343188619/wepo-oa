@@ -287,7 +287,7 @@ export default function Register() {
             </p>
           </div>
 
-          {loading ? <div className="muted" style={{ fontSize: 11 }}>正在验证注册链接…</div> : null}
+          {loading ? <div className="muted" style={{ fontSize: 13 }}>正在验证注册链接…</div> : null}
 
           {!loading && (loadError || (info && !info.valid)) ? (
             <div className="login-error">{loadError || STATUS_TEXT[info?.status || 'revoked']}</div>
@@ -296,7 +296,7 @@ export default function Register() {
           {!loading && info && info.valid && !done ? (
             <>
               {info.remainingUses !== null ? (
-                <div className="mono" style={{ fontSize: 9, color: 'var(--muted)' }}>
+                <div className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>
                   剩余可用次数 {info.remainingUses} · 有效期至 {new Date(info.expiresAt).toLocaleString()}
                 </div>
               ) : null}
@@ -459,7 +459,7 @@ export default function Register() {
             <div className="login-foot">
               <span><ShieldCheck size={10} /> 安全注册</span>
               <span className="grow" />
-              <Link to="/login" style={{ fontSize: 10 }}>返回登录</Link>
+              <Link to="/login" style={{ fontSize: 12 }}>返回登录</Link>
             </div>
           ) : null}
         </div>

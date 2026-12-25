@@ -78,7 +78,7 @@ object WeMotionSpecs {
  * - [Selection]：分段控件、Tab、开关、滑块吸附（iOS selection tick）；
  * - [DoubleTick]：返回、新建群聊、通知、长按菜单弹出、好友申请发送等「连续微振两下」；
  * - [Heavy]：拉黑 / 删除等破坏性操作（iOS heavy impact，重振一下）；
- * - [Success]：登录 / 开启加速 / 发现新版本（iOS success，两下由轻到重上升）；
+ * - [Success]：登录 / 操作成功 / 发现新版本（iOS success，两下由轻到重上升）；
  * - [Warning]：失败 / 警告（iOS warning）；
  * - [LongPress]：长按拿起 / 拖动吸收；
  * - [None]：不震动（调用方已自带触感时用于避免重复）。

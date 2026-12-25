@@ -477,8 +477,8 @@ class UpdateDownloader(context: Context) {
         val value = raw?.trim().orEmpty().ifBlank { "/downloads/wepo-android.apk" }
         return when {
             value.startsWith("http://") || value.startsWith("https://") -> value
-            value.startsWith("/") -> BuildConfig.GA_BASE.trimEnd('/') + value
-            else -> BuildConfig.GA_BASE.trimEnd('/') + "/" + value
+            value.startsWith("/") -> BuildConfig.OA_BASE.trimEnd('/') + value
+            else -> BuildConfig.OA_BASE.trimEnd('/') + "/" + value
         }
     }
 

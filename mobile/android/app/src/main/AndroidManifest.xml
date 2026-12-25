@@ -34,7 +34,7 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 消息悬浮横幅（在其他应用/桌面之上展示），进入 App 时由强制授权页申请 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <!-- 后台定时守护：精确闹钟唤醒检查 WS / 加速连接，防止息屏后被系统冻结 -->
+    <!-- 后台定时守护：精确闹钟唤醒检查 WS 连接，防止息屏后被系统冻结 -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- Android 13+ 精确闹钟常驻可用（内部 OA 保活守护用） -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
@@ -105,15 +105,6 @@
             </intent-filter>
         </activity>
 
-        <!-- 桌面小卡片一键加速的透明中转页：满足条件直接连接，否则跳转加速页完成宣导/条款/授权 -->
-        <activity
-            android:name=".accelwidget.QuickActionActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:noHistory="true"
-            android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
         <!-- 应用安装会话结果回调：拉起系统安装确认界面、处理安装失败/取消 -->
         <receiver
             android:name="org.wepo2021.office.core.repo.UpdateInstallReceiver"
@@ -159,20 +150,6 @@
             </intent-filter>
         </receiver>
 
-        <!-- 全球加速 VPN 前台服务：内核 TUN + 用户授权后建立安全专线 -->
-        <service
-            android:name="com.follow.clash.service.WepoVpnService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse"
-            android:permission="android.permission.BIND_VPN_SERVICE">
-            <intent-filter>
-                <action android:name="android.net.VpnService" />
-            </intent-filter>
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="vpn" />
-        </service>
-
         <!-- 视频会议共享屏幕：MediaProjection + 前台服务（Android 14+ 必须声明 mediaProjection 类型） -->
         <service
             android:name="org.wepo2021.office.navigation.ScreenShareService"
@@ -189,34 +166,6 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
-
-        <!-- 维科办公智能桌面卡片（唯一桌面卡片入口）：待办/审批/DING/未读 + 一键加速 + 动态流量图表，支持自由调整尺寸 -->
-        <receiver
-            android:name=".accelwidget.WepoCardWidgetProvider"
-            android:exported="true"
-            android:label="维科办公">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="org.wepo2021.office.action.ACCEL_STATE_CHANGED" />
-            </intent-filter>
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/widget_wepo_card_info" />
-        </receiver>
-
-        <service
-            android:name=".accelwidget.AccelTileService"
-            android:exported="true"
-            android:icon="@drawable/ic_tile_accel"
-            android:label="维科办公"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
-            <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE" />
-            </intent-filter>
-            <meta-data
-                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
-                android:value="true" />
-        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"

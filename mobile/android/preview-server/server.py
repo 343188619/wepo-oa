@@ -60,7 +60,6 @@ def build_demo():
             "status": "active",
             "verified": verified,
             "online": online,
-            "accelEnabled": False,
             "storageQuota": 20 * 1024 ** 3,
             "storageUsed": 1024 ** 3,
         }
@@ -76,7 +75,7 @@ def build_demo():
         user("u6", "陆景行", "研究员", "employee", "d7", "13800000007", "jingxing@preview.wepo.local", online=False),
         {
             "id": "bot", "name": "维科 AI", "username": "wepo_ai", "title": "智能助手", "role": "bot",
-            "deptId": "d1", "status": "active", "verified": True, "online": True, "accelEnabled": False,
+            "deptId": "d1", "status": "active", "verified": True, "online": True,
         },
     ]
 
@@ -428,8 +427,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"code": 0, "success": True, "data": {"active": False}})
         if path == "/api/e2e/directory":
             return self._json({"keys": {}, "deviceKeys": {}, "keyHistory": {}})
-        if path == "/api/accel/state":
-            return self._json({"code": 0, "success": True, "data": {"accel_enabled": False}})
         if path.startswith("/api/conversations/") and path.endswith("/messages"):
             cid = path.split("/")[3]
             items = [m for m in DEMO["messages"] if m["conversationId"] == cid]

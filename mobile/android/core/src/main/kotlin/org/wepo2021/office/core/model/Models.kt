@@ -36,8 +36,6 @@ data class WeUser(
     val freezeDept: String? = null,
     val frozenUntil: Long? = null,
     val online: Boolean = false,
-    /** 全球加速入口是否开启：默认关闭，由管理员后台按成员开启，开启后才显示底部加速按钮与入口。 */
-    val accelEnabled: Boolean = false,
     val verified: Boolean = false,
     val settings: JsonObject? = null,
     val storageQuota: Long? = null,
@@ -111,7 +109,6 @@ data class WeUser(
                 freezeDept = obj.str("freezeDept", "freezeDepartment"),
                 frozenUntil = obj.epochMillis("frozenUntil"),
                 online = obj.bool("online") ?: false,
-                accelEnabled = obj.bool("accelEnabled") ?: false,
                 verified = obj.bool("verified") ?: false,
                 settings = obj.obj("settings"),
                 storageQuota = obj.long("storageQuota"),

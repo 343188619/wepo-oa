@@ -147,11 +147,15 @@ function personaBrief(persona) {
   ].join('，');
 }
 
-function recentMessagesBlock(messages, resolveName) {
+function recentMessagesBlock(messages, resolveName, selfName = '', limit = 40) {
   if (!messages.length) return '群里暂时还没有新消息。';
   return messages
-    .slice(-16)
-    .map((message) => `${message.id} | ${resolveName(message.senderId)}：${String(message.content || '').slice(0, 160)}${message.replyTo ? ` [引用 ${message.replyTo}]` : ''}`)
+    .slice(-limit)
+    .map((message) => {
+      const who = resolveName(message.senderId);
+      const label = selfName && who === selfName ? '你自己' : who;
+      return `${message.id} | ${label}：${String(message.content || '').slice(0, 160)}${message.replyTo ? ` [引用 ${message.replyTo}]` : ''}`;
+    })
     .join('\n');
 }
 
@@ -534,8 +538,28 @@ function assistantMessageForHistory(response) {
   };
 }
 
+const ARTIFACT_IMAGE_WORDS = /(图片|图像|配图|海报|卡片|速览|图表|柱状图|饼图|折线图|趋势图|流程图|思维导图|image|poster|chart|diagram)/i;
+const ARTIFACT_DOC_WORDS = /(文档|word|docx|表格|excel|xlsx|csv|pdf|ppt|清单|名单|名录|名册|排期|报表|台账|明细|报价单|预算表|报告|方案|合同|协议|纪要|周报|月报|手册|简历|文件|document|spreadsheet|sheet|report)/i;
+// 必须同时出现“要东西的动作”和“东西本身”，否则“那个文件在云盘里”这类闲聊也会误判。
+const ARTIFACT_ASK_PATTERNS = [
+  new RegExp(`(发|给|出|做|整|弄|来|写|拟|导出|整理|准备|画|send|make|create|generate|draft|export|prepare|produce)[^。；！？\\n]{0,16}(?:${ARTIFACT_IMAGE_WORDS.source}|${ARTIFACT_DOC_WORDS.source})`, 'i'),
+  new RegExp(`(?:${ARTIFACT_IMAGE_WORDS.source}|${ARTIFACT_DOC_WORDS.source})[^。；！？\\n]{0,10}(呢?(发|给|传)|导出|整理|准备|做一|来一|写一)`, 'i')
+];
+
+export function artifactIntent(trigger) {
+  const text = String(trigger || '');
+  if (!text || !ARTIFACT_ASK_PATTERNS.some((re) => re.test(text))) return null;
+  const image = text.match(ARTIFACT_IMAGE_WORDS);
+  const doc = text.match(ARTIFACT_DOC_WORDS);
+  if (image && (!doc || image.index <= doc.index)) return 'image';
+  return 'document';
+}
+
 function preferredToolChoice(trigger) {
   const text = String(trigger || '');
+  const wanted = artifactIntent(text);
+  if (wanted === 'image') return { type: 'function', function: { name: 'make_image' } };
+  if (wanted === 'document') return { type: 'function', function: { name: 'make_document' } };
   const rules = [
     [/几点|现在时间|北京时间|当地时间|日期|星期/u, 'get_current_time'],
     [/通讯录|手机号|电话|联系方式|找谁|哪个部门/u, 'search_contacts'],
@@ -543,7 +567,7 @@ function preferredToolChoice(trigger) {
     [/聊天记录|之前说|上次说|前面说|翻一下/u, 'search_current_chat'],
     [/考勤|打卡|迟到|早退/u, 'get_my_attendance'],
     [/公告|通知|周报要求/u, 'list_announcements'],
-    [/云盘|文件|资料|文档|附件/u, 'search_drive'],
+    [/云盘|附件|存哪|哪个目录/u, 'search_drive'],
     [/审批|请假|报销|采购|出差|用印|付款/u, 'list_my_approvals'],
     [/日程|安排|会议|行程|日历/u, 'get_my_schedule'],
     [/待办|任务|清单|事项/u, 'get_my_todos']
@@ -570,7 +594,10 @@ export async function generatePersonaReply({
   allowMention = true,
   extraInstruction = '',
   toolContext = null,
-  groupScope = 'group'
+  groupScope = 'group',
+  memoryText = '',
+  digestText = '',
+  attachments = []
 }) {
   if (!isLlmConfigured()) return null;
   const quotedText = quotedMessage?.content
@@ -578,10 +605,11 @@ export async function generatePersonaReply({
       ? recentMessages.find((message) => message.id === triggerMessage.replyTo)?.content
       : null);
   const quotedSender = quotedMessage ? resolveName?.(quotedMessage.senderId) : null;
-  const system = buildPersonaSystemPrompt(
+  const baseSystem = buildPersonaSystemPrompt(
     persona,
     [
       '你正在回复一条刚刚收到的消息。先判断对方是在布置工作、求助、分享好消息、吐槽疲惫还是普通闲聊，再决定回应事情还是先回应情绪；不要用同一种收到、同意、已处理敷衍所有消息。',
+      '上下文里标了“你自己”的就是你本人之前说过的话，必须前后一致，不要自相矛盾，也不要重复已经说过的内容；别人（包括其他同事）说的话都要接得上。',
       '只输出你要发出去的那句话，不要解释你的思路。',
       allowMention
         ? '如果自然，可以在开头@一下对方；但不要为了@而@，也不要每句话都@。'
@@ -590,18 +618,38 @@ export async function generatePersonaReply({
       '涉及具体事实、时间、进度或文件时，先查工具再回答，不要凭空编造。',
       '对方明确请你帮忙建待办、建日程或提交申请时才执行写入；普通聊天不要主动写数据。',
       '如果工具没有查到，就自然地说还没查到或需要确认，不要假装已经办好。',
+      '对方发来图片时，必须先用 look_at_image 看清图片内容，再针对图片里的文字、界面或数据回应，绝不能装作看不见。',
+      '需要查今天的新闻或实时资料时用 today_news 或 search_web，转述时像同事分享消息，不要念搜索结果列表。',
+      '对方要图、要表、要文档时，直接用 make_image 或 make_document 生成并发送；发出后正文只补一句自然说明，不要复述文件内容。',
+      '对方要加好友、让你私聊某人、或通过好友申请时，用 add_friend、accept_friend、send_direct_message 真正去做。',
+      '遇到值得长期记住的事实、承诺或关系，用 update_memory 写进记忆；找旧约定用 search_history。',
       quotedText ? '对方这条消息明确引用了你或某位成员之前的发言，你必须先回应被引用的内容，再回答新问题。' : '',
       extraInstruction
     ].filter(Boolean).join('\n'),
     { groupScope }
   );
-  const contextLines = recentMessagesBlock(recentMessages, resolveName);
+  const system = [
+    baseSystem,
+    memoryText ? `你的长期记忆（memory.md，和对方说话时要自然用上，不要逐条复述）：\n${memoryText}` : '',
+    digestText ? `较早聊天里发生过的事（供你回忆，不要直接引用）：\n${digestText}` : ''
+  ].filter(Boolean).join('\n\n');
+  const contextLines = recentMessagesBlock(recentMessages, resolveName, persona.name, 45);
+  const attachmentLines = attachments.map((item, index) => {
+    if (item.kind === 'image') {
+      return `附件 ${index + 1}：${item.name || '图片'}（图片）${item.description ? `，内容识别结果：${item.description}` : '，请用 look_at_image 查看'}${item.localOnly ? '，本机图片，未能识别时不要假装看过' : ''}`;
+    }
+    return `附件 ${index + 1}：${item.name || '文件'}（${item.mime || '文件'}，${Math.round((item.size || 0) / 1024)}KB）`;
+  });
   const user = [
     '最近的聊天上下文（每行包含消息 id，可用 get_recent_chat/get_current_chat 核实）：',
     contextLines,
     '',
     triggerMessage?.id ? `需要直接回应的消息 id：${triggerMessage.id}` : '',
     `${triggerSenderName}刚刚说：${String(trigger || '').slice(0, 500)}`,
+    attachmentLines.length ? `这条消息带附件：\n${attachmentLines.join('\n')}` : '',
+    attachments.some((item) => item.kind === 'image')
+      ? '对方发了图片：先针对图片里真实可见的内容回应，识别到什么就说什么，不要只说收到。'
+      : '',
     quotedText ? `这条消息引用了${quotedSender ? `${quotedSender}之前` : '之前'}的发言，原文是：${String(quotedText).slice(0, 700)}` : '',
     `请直接回答${triggerSenderName}这句话，不要误去回复上下文里的其他人。只用 ${languageLabel(persona.primaryLanguage)} 回复。`
   ].filter(Boolean).join('\n');
@@ -611,7 +659,8 @@ export async function generatePersonaReply({
     { role: 'user', content: user }
   ];
   const usedTools = [];
-  const toolCtx = { ...(toolContext || {}), persona, writeConsumed: false };
+  const usedArtifacts = [];
+  const toolCtx = { ...(toolContext || {}), persona, writeConsumed: false, artifactConsumed: false };
   try {
     let response = await chatWithRetry(history, {
       temperature: 0.85,
@@ -621,8 +670,11 @@ export async function generatePersonaReply({
       toolChoice: preferredToolChoice(trigger)
     });
 
-    // 最多两轮工具调用，防止模型陷入循环或反复查数据。
-    for (let round = 0; round < 2; round += 1) {
+    // 最多两轮工具调用，防止模型陷入循环或反复查数据；要文件的回合多给一轮和 token，
+    // 因为正文内容要塞进工具参数里，工具调用后还需要再补一句说明。
+    const intent = artifactIntent(trigger);
+    const maxRounds = intent ? 3 : 2;
+    for (let round = 0; round < maxRounds; round += 1) {
       const calls = toolCallsOf(response);
       if (!calls.length) break;
       history.push(assistantMessageForHistory(response));
@@ -636,6 +688,7 @@ export async function generatePersonaReply({
         }
         const result = await executeSimTool(name, args, toolCtx);
         usedTools.push({ name, ok: result.ok });
+        if (result.ok && result.artifact) usedArtifacts.push(result.artifact);
         history.push({
           role: 'tool',
           tool_call_id: call.id,
@@ -644,23 +697,194 @@ export async function generatePersonaReply({
       }
       response = await chatWithRetry(history, {
         temperature: 0.85,
-        maxTokens: 320,
-        timeoutMs: 45000,
-        tools: round === 0 ? TOOL_DEFINITIONS : null,
+        maxTokens: intent && !usedArtifacts.length ? 900 : 320,
+        timeoutMs: intent && !usedArtifacts.length ? 60000 : 45000,
+        tools: TOOL_DEFINITIONS,
         toolChoice: 'auto'
       });
+    }
+
+    if (intent && !usedArtifacts.length) {
+      const forcedName = intent === 'image' ? 'make_image' : 'make_document';
+      try {
+        history.push(assistantMessageForHistory(response));
+        history.push({
+          role: 'user',
+          content: intent === 'image'
+            ? '别只用文字说“回头发图”：现在就调用 make_image 把这张图做出来发给我。'
+            : '别只用文字说“发你一份”：现在就调用 make_document 把这份办公文件做出来发给我。'
+        });
+        const forced = await chatWithRetry(history, {
+          temperature: 0.6,
+          maxTokens: 1400,
+          timeoutMs: 60000,
+          tools: TOOL_DEFINITIONS,
+          toolChoice: { type: 'function', function: { name: forcedName } }
+        });
+        history.push(assistantMessageForHistory(forced));
+        for (const call of toolCallsOf(forced).slice(0, 1)) {
+          const name = call.function?.name;
+          let args = {};
+          try {
+            args = JSON.parse(call.function?.arguments || '{}');
+          } catch {
+            args = {};
+          }
+          const result = await executeSimTool(name, args, toolCtx);
+          usedTools.push({ name, ok: result.ok });
+          if (result.ok && result.artifact) usedArtifacts.push(result.artifact);
+          history.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result).slice(0, 4000) });
+        }
+        if (usedArtifacts.length) {
+          const wrap = await chatWithRetry(history, { temperature: 0.9, maxTokens: 120, timeoutMs: 30000 });
+          if (contentOf(wrap)) response = wrap;
+        }
+      } catch (error) {
+        console.error('[wepo] 强制生成附件失败', error.message);
+      }
     }
 
     let text = sanitizeHumanText(contentOf(response), persona, { maxLength: 300, knownNames });
     if (text && needsTranslation(text, persona)) {
       text = await translateToTarget(text, persona);
     }
-    // 翻译失败时返回 null，由运行时使用该成员母语的本地情绪回复兜底。
-    if (!text || needsTranslation(text, persona)) return null;
-    return { text, toolCalls: usedTools };
+    if (text && needsTranslation(text, persona)) text = '';
+    // 只有附件、没有正文也算成功；纯文本失败时仍交给运行时兜底。
+    if (!text && !usedArtifacts.length) return null;
+    return { text: text || '', toolCalls: usedTools, artifacts: usedArtifacts };
   } catch (error) {
     console.error('[wepo] 生成模拟回复失败', error.message);
     return null;
+  }
+}
+
+/**
+ * 审批决策：结合申请类型、金额、事由、表单与上一步意见，给出有依据的通过/驳回。
+ */
+export async function decideApproval({ persona, approval, applicantName = '', applicantTitle = '', applicantDept = '', priorComments = [] }) {
+  if (!isLlmConfigured() || !approval) return null;
+  const system = [
+    `你是${persona.name}，${persona.title}，${persona.deptName}，正在处理一条真实审批。`,
+    '请像有经验的负责人一样审慎判断，而不是一律通过：',
+    '1) 事由、金额、表单信息是否完整、合理，符合岗位与公司常识；',
+    '2) 信息明显不足或金额异常时，应当驳回，并在意见里具体说明需要补什么；',
+    '3) 正常、清楚的申请应当通过，意见要具体，不要空话。',
+    `意见用${persona.primaryLanguage === 'zh' ? '中文' : '英文'}，不超过 40 个字，像真人批复，不要引号、不要 Markdown。`,
+    '只有确实缺少关键材料（发票、时间、对方确认、预算依据）时才返回 ask，并在意见里写清楚要补什么；不要滥用 ask。',
+    '只输出一行 JSON：{"action":"approve"或"reject"或"ask","comment":"审批意见"}'
+  ].join('\n');
+  const user = JSON.stringify({
+    申请人: applicantName,
+    申请人职务: applicantTitle,
+    申请人部门: applicantDept,
+    类型: approval.type,
+    标题: approval.title,
+    金额: approval.amount,
+    事由: String(approval.reason || '').slice(0, 600),
+    表单: approval.form || {},
+    上一步意见: priorComments
+  });
+  try {
+    const response = await chatWithRetry(
+      [{ role: 'system', content: system }, { role: 'user', content: user }],
+      { temperature: 0.4, maxTokens: 160, json: true, timeoutMs: 20000 }
+    );
+    const parsed = parseJsonObject(contentOf(response)) || {};
+    const action = ['approve', 'reject', 'ask'].includes(parsed.action) ? parsed.action : 'approve';
+    const comment = String(parsed.comment || '').replace(/[*_#>`~"“”「」]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!comment) return null;
+    return { action, comment };
+  } catch (error) {
+    console.error('[wepo] 审批决策失败', error.message);
+    return null;
+  }
+}
+
+/**
+ * 记忆整理：把零散的近期事件压缩成稳定的人设记忆，越聊越像记得住事的人。
+ */
+export async function consolidateMemory({ persona, memoryText }) {
+  if (!isLlmConfigured() || !memoryText || memoryText.length < 900) return null;
+  const zh = persona.primaryLanguage === 'zh';
+  const system = [
+    `你是${persona.name}，${persona.title}，正在整理自己的私人记忆文件。`,
+    '把下面记忆合并、去重、改写成短句要点：',
+    '1) 长期事实：身份、职责、正在做的事、重要日期；',
+    '2) 关系与偏好：和谁协作、对方特点、沟通偏好；',
+    '3) 承诺与待办：你答应过别人的事，未完成的保留。',
+    zh ? '用中文，每条不超过 40 字，不要时间戳，不要空话。' : 'Use English, each item under 20 words.',
+    '只输出 JSON：{"长期事实":[],"关系与偏好":[],"承诺与待办":[]}，每类最多 12 条。'
+  ].join('\n');
+  try {
+    const response = await chatWithRetry(
+      [{ role: 'system', content: system }, { role: 'user', content: String(memoryText).slice(0, 9000) }],
+      { temperature: 0.3, maxTokens: 900, json: true, timeoutMs: 30000 }
+    );
+    const parsed = parseJsonObject(contentOf(response)) || {};
+    if (!Array.isArray(parsed['长期事实']) && !Array.isArray(parsed['关系与偏好'])) return null;
+    return {
+      长期事实: (parsed['长期事实'] || []).slice(0, 12),
+      关系与偏好: (parsed['关系与偏好'] || []).slice(0, 12),
+      承诺与待办: (parsed['承诺与待办'] || []).slice(0, 12)
+    };
+  } catch (error) {
+    console.error('[wepo] 记忆整理失败', error.message);
+    return null;
+  }
+}
+
+/**
+ * 回复相关性判定：群聊里先判断这句话是否真的需要自己接，避免插话和答非所问。
+ * 私聊、@、引用已经在运行时直接放行，不会走到这里。
+ */
+export async function decideShouldReply({
+  persona,
+  conversation,
+  trigger,
+  triggerSenderName,
+  recentMessages = [],
+  resolveName,
+  memoryText = '',
+  hasAttachment = false
+}) {
+  if (!isLlmConfigured()) return { respond: true, confidence: null, reason: 'no-llm' };
+  const recent = (recentMessages || [])
+    .slice(-10)
+    .map((message) => `${resolveName?.(message.senderId) || '成员'}：${String(message.content || '').slice(0, 120)}`)
+    .join('\n');
+  const system = [
+    `你是${persona.name}，${persona.title}，${persona.deptName}。现在是维科办公的${conversation?.name || '群聊'}。`,
+    '判断下面这条新消息是否需要你接话：',
+    '1) 内容与你的职责或当前工作直接相关，或有人提出需要你回答的问题 → 接；',
+    '2) 别人之间的日常闲聊、与你无关的通知、已经有其他人接住的话题 → 不接；',
+    '3) 拿不准时倾向不接，宁可不说话，也不要插话或答非所问；',
+    '4) 如果消息带图片或文件，且与你或你的工作有关，可以接。',
+    memoryText ? `你的记忆片段：${memoryText.slice(0, 400)}` : '',
+    '只输出一行 JSON：{"respond":true或false,"confidence":0到1的小数,"reason":"不超过20字的理由"}',
+    '不要输出 Markdown 或解释。'
+  ].filter(Boolean).join('\n');
+  const user = [
+    `新消息来自 ${triggerSenderName}${hasAttachment ? '（带附件）' : ''}：`,
+    String(trigger || '').slice(0, 400),
+    '',
+    '最近聊天：',
+    recent || '（暂无）'
+  ].join('\n');
+  try {
+    const response = await chatWithRetry(
+      [{ role: 'system', content: system }, { role: 'user', content: user }],
+      { temperature: 0.2, maxTokens: 100, json: true, timeoutMs: 15000 }
+    );
+    const parsed = parseJsonObject(contentOf(response)) || {};
+    const confidence = Number(parsed.confidence);
+    return {
+      respond: parsed.respond === true && (!Number.isFinite(confidence) || confidence >= 0.45),
+      confidence: Number.isFinite(confidence) ? confidence : null,
+      reason: String(parsed.reason || '').slice(0, 80)
+    };
+  } catch (error) {
+    console.error('[wepo] 回复相关性判定失败', error.message);
+    return { respond: true, confidence: null, reason: 'gate-error' };
   }
 }
 

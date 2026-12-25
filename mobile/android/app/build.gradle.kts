@@ -77,7 +77,6 @@ dependencies {
     implementation(project(":navigation"))
     implementation(project(":design-system"))
     implementation(project(":core"))
-    implementation(project(":feature:accel"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

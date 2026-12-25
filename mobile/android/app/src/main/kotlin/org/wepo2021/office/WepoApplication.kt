@@ -39,7 +39,6 @@ class WepoApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         installCrashLogger()
-        com.follow.clash.common.GlobalState.init(this)
         container = AppContainer(this)
         // 媒体请求用 ?token= 形式，Token 只从会话存储读取，不落盘到别处
         WeImageLoader.tokenProvider = { container.session.token.value }
@@ -55,22 +54,7 @@ class WepoApplication : Application() {
         observeSettings()
         observeAuth()
         observeEvents()
-        observeWidgets()
         KeepAliveWork.schedule(this)
-    }
-
-    /** 工作区数据/连接状态变化时刷新桌面智能卡片（节流合并，避免频繁重绘）。 */
-    private fun observeWidgets() {
-        scope.launch {
-            container.workspace.bootstrap.collect {
-                org.wepo2021.office.accelwidget.WepoCardWidgets.requestUpdate(this@WepoApplication)
-            }
-        }
-        scope.launch {
-            container.workspace.connection.collect {
-                org.wepo2021.office.accelwidget.WepoCardWidgets.requestUpdate(this@WepoApplication)
-            }
-        }
     }
 
     /** 系统内存紧张时主动释放图片内存缓存，降低全量消息/大量图片场景的 OOM 与渲染异常风险。 */

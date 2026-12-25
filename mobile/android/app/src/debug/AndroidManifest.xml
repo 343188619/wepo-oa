@@ -11,9 +11,5 @@
             android:name=".DingActivity"
             android:exported="true"
             tools:replace="android:exported" />
-        <activity
-            android:name=".accelwidget.WidgetPreviewActivity"
-            android:exported="true"
-            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
     </application>
 </manifest>

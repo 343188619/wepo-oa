@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Mic, MicOff, Phone, PhoneOff, ShieldCheck, Video, VideoOff } from 'lucide-react';
+import { BadgeCheck, Mic, MicOff, Phone, PhoneOff, ShieldCheck, Video, VideoOff } from 'lucide-react';
 import { useApp } from '../store';
-import { useRtcRoom } from '../useRtcRoom';
+import { Avatar } from '../components/UI';
+import { isCouncilVerified } from '../utils';
+import { callMediaConstraints, useRtcRoom } from '../useRtcRoom';
 
 type CallStatus = 'ringing' | 'connecting' | 'active' | 'ended';
 
@@ -17,11 +19,11 @@ export default function CallPage() {
   const { callId = '' } = useParams();
   const [params] = useSearchParams();
   const navigate = useNavigate();
-  const { sendWs, onWsEvent, wsState, data } = useApp();
+  const { sendWs, onWsEvent, wsState, data, toast } = useApp();
 
   const peer = params.get('peer') || '';
   const peerName = params.get('name') || '同事';
-  const mode = params.get('mode') === 'video' ? 'video' : 'audio';
+  const [mode, setMode] = useState<'audio' | 'video'>(params.get('mode') === 'video' ? 'video' : 'audio');
   const role = params.get('role') === 'callee' ? 'callee' : 'caller';
 
   const [status, setStatus] = useState<CallStatus>(role === 'caller' ? 'ringing' : 'connecting');
@@ -62,19 +64,28 @@ export default function CallPage() {
     (async () => {
       try {
         if (!navigator.mediaDevices?.getUserMedia) throw new Error('unsupported');
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
-          video: mode === 'video'
-        });
+        let actualMode: 'audio' | 'video' = mode;
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(callMediaConstraints(mode));
+        } catch (mediaError) {
+          // 摄像头未授权/不可用：视频通话自动降级为语音通话，保证仍可通话
+          if (mode !== 'video') throw mediaError;
+          stream = await navigator.mediaDevices.getUserMedia(callMediaConstraints('audio'));
+          actualMode = 'audio';
+          setMode('audio');
+          setNotice('摄像头未授权，已切换为语音通话');
+          toast('摄像头未授权', '已切换为语音通话，视频暂不可用', 'default');
+        }
         if (cancelled) {
           stream.getTracks().forEach((track) => track.stop());
           return;
         }
         streamRef.current = stream;
         setLocalStream(stream);
-        setCamOn(mode === 'video');
+        setCamOn(actualMode === 'video');
         if (role === 'caller' && params.get('invite') !== '0') {
-          sendWs({ type: 'call:invite', to: peer, callId, mode });
+          sendWs({ type: 'call:invite', to: peer, callId, mode: actualMode });
         } else if (role === 'callee' && params.get('accept') !== '0') {
           sendWs({ type: 'call:accept', to: peer, callId });
         }
@@ -119,10 +130,11 @@ export default function CallPage() {
 
   useEffect(() => {
     if (status !== 'ringing' || role !== 'caller') return undefined;
+    // 呼叫等待上限 90 秒：与 App 原生端 90 秒无人接听自动发送未接来电卡片保持一致
     const timer = window.setTimeout(() => {
       sendWs({ type: 'call:end', to: peer, callId });
       finish('无人接听');
-    }, 35000);
+    }, 90500);
     return () => window.clearTimeout(timer);
   }, [status, role, peer, callId, sendWs]);
 
@@ -163,23 +175,40 @@ export default function CallPage() {
 
   const remoteStream = Object.values(remoteStreams)[0] || null;
   const displayName = peerName || data?.me?.name || '同事';
+  const peerUser = data?.users.find((item) => item.id === peer) || null;
+  const peerDept = peerUser ? data?.departments.find((item) => item.id === peerUser.deptId)?.name || '' : '';
+  const peerLine = [peerUser?.title, peerDept].filter(Boolean).join(' · ');
+  const peerVerified = isCouncilVerified(peerUser, data?.departments || []);
+  // App 内以 WebView 打开时按容器判定全屏，不依赖屏幕宽度断点。
+  const inApp = typeof navigator !== 'undefined' && /WepoApp/.test(navigator.userAgent);
+  const statusText =
+    status === 'ringing'
+      ? '正在呼叫…'
+      : status === 'connecting'
+        ? '正在建立加密连接…'
+        : status === 'active'
+          ? formatDuration(seconds)
+          : notice || '通话已结束';
 
   return (
-    <div className={`call-layer ${mode}`}>
+    <div className={`call-layer ${mode}${inApp ? ' in-app' : ''}`}>
       <div className="call-stage">
         <header className="call-head">
-          <div>
-            <strong>{displayName}</strong>
-            <span>
-              {status === 'ringing'
-                ? '正在呼叫…'
-                : status === 'connecting'
-                  ? '正在建立加密连接…'
-                  : status === 'active'
-                    ? formatDuration(seconds)
-                    : notice || '通话已结束'}
-            </span>
+          <div className="call-peer">
+            <Avatar id={peer} name={displayName} size={44} />
+            <div className="call-peer-text">
+              <div className="call-peer-name">
+                <strong>{displayName}</strong>
+                {peerVerified ? (
+                  <span className="call-verified" title="理事会认证">
+                    <BadgeCheck size={14} />
+                  </span>
+                ) : null}
+              </div>
+              {peerLine ? <span className="call-peer-sub">{peerLine}</span> : null}
+            </div>
           </div>
+          <span className="call-state">{statusText}</span>
           <span className="call-secure">
             <ShieldCheck size={11} /> P2P 加密通话
           </span>
@@ -198,16 +227,35 @@ export default function CallPage() {
               }}
             />
           ) : null}
-          {!remoteStream || status !== 'active' ? (
-            <div className="call-waiting">
-              <div className="call-waiting-avatar">{displayName.slice(-1)}</div>
-              <span>
+          {(!remoteStream && mode === 'audio') || status !== 'active' ? (
+            <div className="call-hero">
+              <div className={`call-pulse-avatar${status === 'active' ? ' settled' : ''}`}>
+                {status !== 'active' ? <span className="call-pulse-ring" /> : null}
+                <Avatar id={peer} name={displayName} size={132} />
+              </div>
+              <div className="call-hero-name">
+                {displayName}
+                {peerVerified ? (
+                  <span className="call-verified" title="理事会认证">
+                    <BadgeCheck size={18} />
+                  </span>
+                ) : null}
+              </div>
+              {peerLine ? <div className="call-hero-meta">{peerLine}</div> : null}
+              <div className="call-hero-status">
                 {status === 'ringing'
-                  ? '等待对方接听'
+                  ? '正在呼叫…'
                   : status === 'connecting'
-                    ? '正在连接'
-                    : notice || '通话已结束'}
-              </span>
+                    ? '正在连接…'
+                    : status === 'active'
+                      ? formatDuration(seconds)
+                      : notice || '通话已结束'}
+              </div>
+              {status !== 'active' ? (
+                <span className="call-secure">
+                  <ShieldCheck size={12} /> 端到端加密 · P2P 音视频
+                </span>
+              ) : null}
             </div>
           ) : null}
           {mode === 'video' && localStream ? (
@@ -226,17 +274,26 @@ export default function CallPage() {
         </div>
 
         <footer className="call-controls">
-          <button className={`call-ctrl${micOn ? '' : ' off'}`} onClick={toggleMic} aria-label="麦克风">
-            {micOn ? <Mic size={19} /> : <MicOff size={19} />}
-          </button>
-          {mode === 'video' ? (
-            <button className={`call-ctrl${camOn ? '' : ' off'}`} onClick={toggleCam} aria-label="摄像头">
-              {camOn ? <Video size={19} /> : <VideoOff size={19} />}
+          <div className="call-ctrl-wrap">
+            <button className={`call-ctrl${micOn ? '' : ' off'}`} onClick={toggleMic} aria-label="麦克风">
+              {micOn ? <Mic size={21} /> : <MicOff size={21} />}
             </button>
+            <span>{micOn ? '麦克风' : '已静音'}</span>
+          </div>
+          {mode === 'video' ? (
+            <div className="call-ctrl-wrap">
+              <button className={`call-ctrl${camOn ? '' : ' off'}`} onClick={toggleCam} aria-label="摄像头">
+                {camOn ? <Video size={21} /> : <VideoOff size={21} />}
+              </button>
+              <span>{camOn ? '摄像头' : '已关闭'}</span>
+            </div>
           ) : null}
-          <button className="call-ctrl hangup" onClick={hangup} aria-label="挂断">
-            {status === 'ended' ? <Phone size={20} /> : <PhoneOff size={20} />}
-          </button>
+          <div className="call-ctrl-wrap">
+            <button className="call-ctrl hangup" onClick={hangup} aria-label="挂断">
+              {status === 'ended' ? <Phone size={22} /> : <PhoneOff size={22} />}
+            </button>
+            <span>挂断</span>
+          </div>
         </footer>
       </div>
     </div>

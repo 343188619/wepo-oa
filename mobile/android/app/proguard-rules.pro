@@ -17,11 +17,6 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 
-# 全球加速内核（gomobile / Clash）：Go 运行时通过 JNI 按名称查找 go.Seq、go.Universe、
-# com.follow.clash.core.mobile.Mobile、ResultHandler、TunHandler 等类与成员，
-# 任何重命名/裁剪都会在连接加速时触发 "failed to find method Seq.getRef" 并 SIGABRT 闪退。
--keep class go.** { *; }
--keep class com.follow.clash.** { *; }
 -keepclasseswithmembernames class * {
     native <methods>;
 }
